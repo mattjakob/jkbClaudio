@@ -58,11 +58,11 @@ struct SessionRow: View {
                 Text(session.projectName)
                     .font(.callout)
                     .fontWeight(.medium)
-                    .foregroundStyle(session.active ? Color.widgetActive : .secondary)
+                    .foregroundStyle(session.active ? Color.primary : .secondary)
                 Spacer()
                 Text(statusText)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .font(.scaleLabel)
+                    .foregroundStyle(.secondary)
             }
 
             HStack(spacing: 8) {
@@ -78,7 +78,7 @@ struct SessionRow: View {
                 }
                 if let branch = session.gitBranch {
                     Label(branch, systemImage: "arrow.triangle.branch")
-                        .font(.caption2)
+                        .font(.scaleLabel)
                         .foregroundStyle(.secondary)
                 }
             }
@@ -120,10 +120,7 @@ struct SessionCard: View {
         let displayed = Array(sessions.prefix(5))
         VStack(alignment: .leading, spacing: 4) {
             Text("Sessions")
-                .font(.caption)
-                .fontWeight(.semibold)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 6)
+                .readoutLabel()
 
             if displayed.isEmpty {
                 Text("No recent sessions")
@@ -137,7 +134,6 @@ struct SessionCard: View {
                 }
             }
         }
-        .padding(10)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12))
+        .dashboardPanel()
     }
 }

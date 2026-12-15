@@ -33,9 +33,8 @@ struct ClaudioApp: App {
     var body: some Scene {
         MenuBarExtra {
             PopoverView(viewModel: viewModel)
-                .frame(width: 320, height: 620)
         } label: {
-            MenuBarLabel(window: viewModel.selected.menuWindow)
+            MenuBarLabel(window: viewModel.selected.menuWindow, action: viewModel.github.feed.activeRunState)
                 .task {
                     viewModel.startPolling()
                     await NotificationService.shared.setup()

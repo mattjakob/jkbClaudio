@@ -1,14 +1,13 @@
 import SwiftUI
 
 struct PopoverView: View {
-    @Bindable var viewModel: AppViewModel
+    let viewModel: AppViewModel
     @Environment(\.scenePhase) private var scenePhase
     @State private var showSettings = false
+    @State private var contentHeight: CGFloat = 600
 
-    private var monitor: ProviderMonitor { viewModel.selected }
-
-    private var enabledProviders: [Provider] {
-        Provider.allCases.filter { viewModel.monitor(for: $0).enabled }
+    private var maxHeight: CGFloat {
+        min(720, (NSScreen.main?.visibleFrame.height ?? 720) - 24)
     }
 
     var body: some View {
@@ -17,21 +16,18 @@ struct PopoverView: View {
                 SettingsView(viewModel: viewModel) {
                     showSettings = false
                 }
+                .frame(height: min(640, maxHeight))
             } else {
                 mainView
             }
         }
-        .onChange(of: enabledProviders, initial: true) { _, providers in
-            if !monitor.enabled, let first = providers.first {
-                viewModel.selectedProvider = first
-            }
-        }
-        .onAppear { monitor.opened() }
-        .onChange(of: viewModel.selectedProvider) { _, _ in monitor.opened() }
+        .frame(width: 384)
+        .tint(.primary)
+        .onAppear { viewModel.opened() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 showSettings = false
-                monitor.opened()
+                viewModel.opened()
             }
         }
     }
@@ -39,160 +35,99 @@ struct PopoverView: View {
     private var mainView: some View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
-                ScrollView(showsIndicators: false) {
-                    VStack(spacing: 12) {
-                        if enabledProviders.isEmpty {
-                            ForEach(Provider.allCases) { provider in
-                                ConnectionView(monitor: viewModel.monitor(for: provider))
+                ScrollView {
+                    TimelineView(.everyMinute) { _ in
+                        dashboard(now: Date())
+                            .padding(.horizontal, 10)
+                            .padding(.top, 10)
+                            .padding(.bottom, 2)
+                            .id(true)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                                contentHeight = $0.rounded(.up)
                             }
-                        } else {
-                            dashboard
-                        }
                     }
-                    .padding(16)
-                    .id(true)
                 }
+                .scrollBounceBehavior(.basedOnSize)
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active {
-                        proxy.scrollTo(true, anchor: .top)
-                    }
+                    if phase == .active { proxy.scrollTo(true, anchor: .top) }
                 }
-                .onChange(of: viewModel.selectedProvider) { _, _ in
-                    proxy.scrollTo(true, anchor: .top)
-                }
+                .frame(height: min(contentHeight, maxHeight - 42))
             }
 
-            Spacer(minLength: 0)
-
-            footerSection
+            footer
                 .padding(.horizontal, 16)
-                .padding(.bottom, 16)
-                .padding(.top, 12)
+                .frame(height: 42)
         }
     }
 
-    @ViewBuilder private var dashboard: some View {
-        if let error = monitor.errorMessage {
-            errorSection(error)
-        }
-        if let issue = monitor.historyError ?? monitor.observerError {
-            errorSection(issue)
-        }
-        if let snapshot = monitor.snapshot, let focused = monitor.focused {
-            let others = snapshot.windows.filter { $0.id != focused.id }
-            @Bindable var bound = monitor
-            TimelineView(.everyMinute) { context in
-                UsageChartCard(readings: monitor.readings, window: focused, alternate: others.first,
-                               now: context.date, selectedID: $bound.selectedID)
-            }
-            .help("Updated \(snapshot.timestamp.formatted()). Click to switch usage windows.")
-        } else if monitor.isLoading {
-            ProgressView().controlSize(.small)
-        }
-
-        if monitor.includeActivity {
-            if monitor.provider == .claude && monitor.localTokens.todayTotal.total > 0 {
-                TokenStatsCard(usage: monitor.localTokens)
-            } else if let tokens = monitor.snapshot?.tokens,
-                      tokens.today != nil || tokens.lifetime != nil || tokens.peakDay != nil {
-                AccountTokensCard(tokens: tokens)
-            }
-        }
-        if let snapshot = monitor.snapshot {
-            let extra = snapshot.windows.filter { $0.id != monitor.focused?.id }.dropFirst()
-            if !extra.isEmpty || !snapshot.details.isEmpty {
-                scopedWindowsSection(extra, details: snapshot.details)
-            }
-        }
-        if monitor.includeActivity {
-            if let issue = monitor.activityError { errorSection(issue) }
-            SessionCard(sessions: monitor.sessions)
-        }
-    }
-
-    private func scopedWindowsSection(_ windows: ArraySlice<UsageWindow>, details: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(windows) { window in
-                Button {
-                    monitor.selectedID = window.id
-                } label: {
-                    HStack {
-                        Text(window.chartLabel)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Text(window.isCurrent(at: Date()) ? "\(Int(window.utilization))%" : "—")
-                            .font(.caption2.monospacedDigit())
-                    }
-                    .contentShape(Rectangle())
+    private func dashboard(now: Date) -> some View {
+        VStack(spacing: 8) {
+            if viewModel.enabled.isEmpty && !viewModel.github.enabled {
+                ForEach(Provider.allCases) { provider in
+                    ConnectionView(monitor: viewModel.monitor(for: provider))
                 }
-                .buttonStyle(.plain)
-            }
-            if !details.isEmpty {
-                Text(details.joined(separator: " · "))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                GitHubSettingsView(monitor: viewModel.github)
+            } else {
+                ForEach(viewModel.enabled) { provider in
+                    UsageCard(monitor: viewModel.monitor(for: provider), now: now,
+                              pinned: viewModel.selected.provider == provider) {
+                        viewModel.selectedProvider = provider
+                    }
+                }
+                if viewModel.github.enabled {
+                    GitHubPanel(monitor: viewModel.github, now: now)
+                } else {
+                    Button {
+                        showSettings = true
+                    } label: {
+                        HStack {
+                            Label("Connect GitHub", systemImage: "arrow.triangle.branch")
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                        }
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 14)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12))
     }
 
-    private func errorSection(_ message: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(Color.widgetYellow)
-            Text(message)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12))
-    }
-
-    private var footerSection: some View {
-        HStack {
-            Button("Refresh") {
-                monitor.refresh(manual: true)
+    private var footer: some View {
+        HStack(spacing: 10) {
+            Button {
+                viewModel.refresh()
+            } label: {
+                Label("Refresh", systemImage: "arrow.clockwise")
             }
-            .buttonStyle(.glass)
-            .controlSize(.small)
             .keyboardShortcut("r")
-            .disabled(!monitor.enabled || monitor.isLoading)
-
-            Spacer()
-
-            if enabledProviders.count > 1 {
-                Picker("Provider", selection: $viewModel.selectedProvider) {
-                    ForEach(enabledProviders) { provider in
-                        Text(provider.name).tag(provider)
-                    }
-                }
-                .pickerStyle(.menu)
-                .labelsHidden()
-                .controlSize(.small)
-                .fixedSize()
+            .disabled(viewModel.enabled.isEmpty && !viewModel.github.enabled)
+            if viewModel.claude.isLoading || viewModel.codex.isLoading || viewModel.github.isLoading {
+                ProgressView().controlSize(.mini)
             }
-
+            Spacer()
             Button {
                 showSettings = true
             } label: {
-                Image(systemName: "gearshape")
+                Label("Settings", systemImage: "gearshape")
+                    .labelStyle(.iconOnly)
             }
-            .buttonStyle(.glass)
-            .controlSize(.small)
-            .accessibilityLabel("Settings")
+            .help("Settings")
+            .keyboardShortcut(",")
 
             Button("Quit") {
                 viewModel.stopPolling()
                 NSApplication.shared.terminate(nil)
             }
-            .buttonStyle(.glass)
-            .controlSize(.small)
             .keyboardShortcut("q")
         }
+        .buttonStyle(.plain)
+        .font(.readout)
+        .foregroundStyle(.secondary)
+        .controlSize(.small)
     }
 }

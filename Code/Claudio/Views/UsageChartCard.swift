@@ -2,203 +2,267 @@ import Charts
 import SwiftUI
 
 struct UsageChartCard: View {
-    let readings: [UsageReading]
     let window: UsageWindow
-    let alternate: UsageWindow?
+    let timeline: UsageTimeline
     let now: Date
-    @Binding var selectedID: String?
+    @State private var inspection: UsageTimeline.Point?
 
-    private struct Point {
-        let timestamp: Date
-        let value: Double
-    }
-
-    private var resetText: String {
-        guard let reset = window.resetsAt else { return "" }
-        return window.isCurrent(at: now) ? "Resets \(formatReset(reset))" : "Waiting for an update"
-    }
+    private var current: Bool { window.isCurrent(at: now) }
+    private var daily: Bool { timeline.end.timeIntervalSince(timeline.start) >= 2 * 86400 }
+    private var axisColor: Color { .primary.opacity(0.62) }
 
     var body: some View {
-        let end = window.duration == nil ? now : window.resetsAt ?? now
-        let start = end.addingTimeInterval(-(window.duration ?? UsageWindow.week))
-        let filtered = readings.compactMap { reading -> Point? in
-            guard reading.timestamp >= start, reading.timestamp <= end,
-                  let value = reading.values[window.id] else { return nil }
-            return Point(timestamp: reading.timestamp, value: value)
-        }
-
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(window.chartLabel)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text(window.isCurrent(at: now) ? "\(Int(window.utilization))%" : "—")
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(window.barColor)
+        VStack(spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                metric("Used", value: current ? window.percent : "—", prominent: true)
+                forecast
+                if let reset = window.resetsAt {
+                    metric(current ? "Reset in" : "Expired",
+                           value: current ? intervalText(reset.timeIntervalSince(now)) : "Waiting")
+                        .help(reset.formatted())
+                        .accessibilityHint(reset.formatted())
+                }
             }
-
-            if !filtered.isEmpty {
-                chartView(filtered: filtered, start: start, end: end)
-            } else {
-                Text("Collecting usage data...")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .frame(height: 80)
-            }
-
-            HStack {
-                Text(resetText)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-            }
-
-            if let alternate {
-                UsageBar(window: alternate, now: now)
-                    .padding(.top, 4)
+            .lineLimit(1)
+            if !timeline.points.isEmpty, current {
+                plot
             }
         }
-        .padding(14)
-        .contentShape(Rectangle())
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12))
-        .onTapGesture { switchWindow() }
-        .onHover { hovering in
-            guard alternate != nil else { return }
-            if hovering {
-                NSCursor.pointingHand.push()
-            } else {
-                NSCursor.pop()
-            }
-        }
-        .accessibilityAction { switchWindow() }
+        .accessibilityElement(children: .combine)
     }
 
-    private func switchWindow() {
-        guard let alternate else { return }
-        withAnimation(.easeInOut(duration: 0.2)) {
-            selectedID = alternate.id
+    private func metric(_ label: String, value: String, prominent: Bool = false, warning: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                if warning {
+                    Image(systemName: "exclamationmark.triangle.fill").font(.caption2)
+                }
+                Text(label).readoutLabel()
+            }
+            Text(value)
+                .font(.system(size: prominent ? 21 : 17, weight: prominent ? .semibold : .medium, design: .monospaced))
+                .minimumScaleFactor(0.8)
+                .frame(height: 24, alignment: .bottom)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private var forecast: some View {
+        switch timeline.forecast {
+        case .atReset(let percent):
+            metric("At reset", value: "\(Int(percent.rounded()))%")
+                .help("Estimated from average usage since the start of this window")
+        case .limit(let date):
+            metric("Limit in", value: intervalText(date.timeIntervalSince(now)), warning: true)
+                .help("Projected limit \(date.formatted()). Hatching marks the time until reset.")
+        case .exhausted:
+            metric("Limit", value: "Reached", warning: true)
+        case nil:
+            if timeline.showsReset && current {
+                metric("At reset", value: "—")
+                    .help("No reliable estimate for this reading")
+            }
         }
     }
 
-    private func projectionEndValue(filtered: [Point], start: Date, end: Date) -> Double? {
-        guard let duration = window.duration, window.resetsAt != nil, window.isCurrent(at: now),
-              let last = filtered.last, end > last.timestamp else { return nil }
-        let elapsed = last.timestamp.timeIntervalSince(start)
-        guard elapsed > min(duration * 0.05, 3600) else { return nil }
-        let remaining = end.timeIntervalSince(last.timestamp)
-        return last.value + (last.value / elapsed) * remaining
-    }
+    private var plot: some View {
+        let ticks = timeline.ticks()
+        return VStack(spacing: 4) {
+            HStack(spacing: 8) {
+                VStack(alignment: .trailing, spacing: 0) {
+                    Text("100%")
+                    Spacer(minLength: 0)
+                    Text("50%")
+                    Spacer(minLength: 0)
+                    Text("0%")
+                }
+                .font(.scaleLabel)
+                .foregroundStyle(axisColor)
+                .frame(width: 28, alignment: .trailing)
 
-    private func chartView(filtered: [Point], start: Date, end: Date) -> some View {
-        let projEnd = projectionEndValue(filtered: filtered, start: start, end: end)
-        return Chart {
-            marks(filtered, end: end, projEnd: projEnd)
-        }
-        .chartLegend(.hidden)
-        .chartXScale(domain: start...end)
-        .chartXAxis { timeAxis(start: start, end: end) }
-        .chartYAxis {
-            let yMax = max(projEnd ?? 100, 100)
-            let ticks: [Int] = yMax > 100
-                ? [0, 50, 100, Int(ceil(yMax / 10) * 10)]
-                : [0, 50, 100]
-            AxisMarks(values: ticks) { value in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.3))
-                    .foregroundStyle(.white.opacity(0.1))
-                AxisValueLabel {
-                    if let amount = value.as(Int.self) {
-                        Text("\(amount)")
-                            .font(.system(size: 9))
-                            .foregroundStyle(.tertiary)
+                Chart {
+                    grid(ticks)
+                    history
+                    if let last = timeline.points.last {
+                        projection(from: last)
+                        PointMark(x: .value("Time", last.date), y: .value("Used", last.percent))
+                            .foregroundStyle(Color.primary)
+                            .symbolSize(26)
                     }
+                    if let inspection {
+                        RuleMark(x: .value("Reading", inspection.date))
+                            .foregroundStyle(Color.primary.opacity(0.6))
+                        PointMark(x: .value("Reading", inspection.date), y: .value("Value", inspection.percent))
+                            .foregroundStyle(Color.primary)
+                            .symbolSize(34)
+                    }
+                }
+                .chartXScale(domain: timeline.start...timeline.end)
+                .chartYScale(domain: 0.0...100.0)
+                .chartXAxis(.hidden)
+                .chartYAxis(.hidden)
+                .chartLegend(.hidden)
+                .chartOverlay { proxy in chartOverlay(proxy) }
+                .padding(.vertical, 6)
+                .padding(.trailing, 4)
+            }
+            .frame(height: 66)
+            timeAxis(ticks)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func chartOverlay(_ proxy: ChartProxy) -> some View {
+        GeometryReader { geometry in
+            if case .limit(let date) = timeline.forecast, let start = proxy.position(forX: date) {
+                LimitHatching()
+                    .stroke(Color.primary.opacity(0.24), lineWidth: 0.7)
+                    .frame(width: max(0, geometry.size.width - start))
+                    .clipped()
+                    .offset(x: start)
+            }
+            Color.clear
+                .contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    if case .active(let position) = phase, let date: Date = proxy.value(atX: position.x) {
+                        inspection = timeline.nearestReading(to: date)
+                    } else {
+                        inspection = nil
+                    }
+                }
+        }
+    }
+
+    private func timeAxis(_ ticks: [Date]) -> some View {
+        let spansDays = !Calendar.current.isDate(timeline.start, inSameDayAs: timeline.end)
+        let spansMonths = !Calendar.current.isDate(timeline.start, equalTo: timeline.end, toGranularity: .month)
+        return HStack(alignment: .top, spacing: 8) {
+            VStack(alignment: .trailing, spacing: 1) {
+                Text(daily || spansDays ? month(timeline.start) : weekday(timeline.start))
+                if daily && spansMonths {
+                    Text(month(timeline.end))
+                }
+            }
+            .foregroundStyle(axisColor)
+            .frame(width: 28, alignment: .trailing)
+            GeometryReader { proxy in
+                ForEach(ticks, id: \.self) { date in
+                    let offset = date.timeIntervalSince(timeline.start)
+                    let fraction = offset / timeline.end.timeIntervalSince(timeline.start)
+                    let width: CGFloat = daily ? 29 : 40
+                    let center = min(max(width / 2, fraction * (proxy.size.width - 4)), proxy.size.width - width / 2)
+                    let alignment: Alignment = date == ticks.first ? .leading
+                        : date == ticks.last ? .trailing : .center
+                    VStack(spacing: 1) {
+                        Text(daily ? weekday(date) : time(date))
+                        if daily {
+                            Text(date.formatted(.dateTime.day()))
+                        } else if spansDays {
+                            Text(weekday(date))
+                        }
+                    }
+                    .foregroundStyle(daily && Calendar.current.isDate(date, inSameDayAs: now) ? .primary : axisColor)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(width: width, alignment: alignment)
+                    .offset(x: center - width / 2)
+                    .help(date.formatted())
                 }
             }
         }
-        .chartYScale(domain: 0...max(projEnd ?? 100, 100))
-        .frame(height: 80)
+        .font(.scaleLabel)
+        .frame(height: daily || spansDays ? 26 : 13)
+        .overlay {
+            if let inspection {
+                let percent = (inspection.percent / 100).formatted(.percent.precision(.fractionLength(0...1)))
+                let day = inspection.date.formatted(.dateTime.month(.abbreviated).day())
+                Text("\(weekday(inspection.date)) \(day)  \(time(inspection.date))  ·  \(percent)")
+                    .font(.readout)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(nsColor: .windowBackgroundColor))
+            }
+        }
+    }
+
+    private func weekday(_ date: Date) -> String {
+        date.formatted(.dateTime.weekday(.abbreviated)).uppercased()
+    }
+
+    private func month(_ date: Date) -> String {
+        date.formatted(.dateTime.month(.abbreviated)).uppercased()
+    }
+
+    private func time(_ date: Date) -> String {
+        let calendar = Calendar.current
+        let hour = calendar.component(.hour, from: date)
+        return String(format: "%02d:%02d", hour, calendar.component(.minute, from: date))
+    }
+
+    @ChartContentBuilder private func grid(_ ticks: [Date]) -> some ChartContent {
+        ForEach(ticks, id: \.self) { tick in
+            RuleMark(x: .value("Time", tick))
+                .lineStyle(.init(lineWidth: 0.5))
+                .foregroundStyle(Color.primary.opacity(0.12))
+        }
+        RuleMark(y: .value("Capacity", 100))
+            .lineStyle(.init(lineWidth: 0.7, dash: [2, 3]))
+            .foregroundStyle(Color.primary.opacity(0.3))
+        RuleMark(y: .value("Half", 50))
+            .lineStyle(.init(lineWidth: 0.5))
+            .foregroundStyle(Color.primary.opacity(0.16))
+        RuleMark(y: .value("Zero", 0))
+            .lineStyle(.init(lineWidth: 0.7))
+            .foregroundStyle(Color.primary.opacity(0.3))
+        if timeline.showsReset, timeline.start <= now {
+            RuleMark(x: .value("Now", now))
+                .lineStyle(.init(lineWidth: 1))
+                .foregroundStyle(Color.primary.opacity(0.48))
+        }
+    }
+
+    @ChartContentBuilder private var history: some ChartContent {
+        ForEach(timeline.points, id: \.date) { point in
+            AreaMark(x: .value("Time", point.date), y: .value("Used", point.percent))
+                .foregroundStyle(.linearGradient(colors: [Color.primary.opacity(0.14), Color.primary.opacity(0.015)],
+                                                 startPoint: .top, endPoint: .bottom))
+            LineMark(x: .value("Time", point.date), y: .value("Used", point.percent),
+                     series: .value("Series", "Observed"))
+                .foregroundStyle(Color.primary)
+                .lineStyle(.init(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+        }
     }
 
     @ChartContentBuilder
-    private func marks(_ filtered: [Point], end: Date, projEnd: Double?) -> some ChartContent {
-        let color = window.barColor
-        let projColor: Color = if let projEnd {
-            projEnd >= 80 ? .widgetRed : projEnd >= 60 ? .widgetYellow : .white
-        } else { .white }
-
-        ForEach(filtered, id: \.timestamp) { reading in
-            AreaMark(
-                x: .value("Time", reading.timestamp),
-                y: .value("Usage", reading.value)
-            )
-            .foregroundStyle(
-                .linearGradient(
-                    colors: [color.opacity(0.3), color.opacity(0.02)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
-            .interpolationMethod(.catmullRom)
-
-            LineMark(
-                x: .value("Time", reading.timestamp),
-                y: .value("Usage", reading.value),
-                series: .value("S", "actual")
-            )
-            .foregroundStyle(color.opacity(0.8))
-            .lineStyle(StrokeStyle(lineWidth: 1.5))
-            .interpolationMethod(.catmullRom)
-        }
-
-        if filtered.count == 1, let only = filtered.first {
-            PointMark(x: .value("Time", only.timestamp), y: .value("Usage", only.value))
-                .foregroundStyle(color)
-        }
-
-        if let projEnd, let last = filtered.last {
-            LineMark(
-                x: .value("Time", last.timestamp),
-                y: .value("Usage", last.value),
-                series: .value("S", "proj")
-            )
-            .foregroundStyle(projColor.opacity(0.6))
-            .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
-
-            LineMark(
-                x: .value("Time", end),
-                y: .value("Usage", projEnd),
-                series: .value("S", "proj")
-            )
-            .foregroundStyle(projColor.opacity(0.6))
-            .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+    private func projection(from last: UsageTimeline.Point) -> some ChartContent {
+        if case .atReset(let percent) = timeline.forecast {
+            segment(from: last, to: timeline.end, percent: percent)
+        } else if case .limit(let date) = timeline.forecast {
+            segment(from: last, to: date, percent: 100)
         }
     }
 
-    @AxisContentBuilder
-    private func timeAxis(start: Date, end: Date) -> some AxisContent {
-        if window.duration == UsageWindow.fiveHours {
-            let ticks = stride(from: start, through: end, by: 3600).map { $0 }
-            AxisMarks(values: ticks) { value in
-                timeLabel(value, format: .dateTime.hour())
-            }
-        } else if end.timeIntervalSince(start) <= 86400 {
-            AxisMarks(values: .automatic(desiredCount: 4)) { value in
-                timeLabel(value, format: .dateTime.hour().minute())
-            }
-        } else {
-            AxisMarks(values: .automatic(desiredCount: 7)) { value in
-                timeLabel(value, format: .dateTime.weekday(.abbreviated))
-            }
+    @ChartContentBuilder
+    private func segment(from last: UsageTimeline.Point, to date: Date, percent: Double) -> some ChartContent {
+        ForEach([last, UsageTimeline.Point(date: date, percent: percent)], id: \.date) { point in
+            LineMark(x: .value("Time", point.date), y: .value("Estimated", point.percent),
+                     series: .value("Series", "Forecast"))
+                .foregroundStyle(Color.primary.opacity(0.7))
+                .lineStyle(.init(lineWidth: 1.4, dash: [4, 3]))
         }
+        PointMark(x: .value("Time", date), y: .value("Estimated", percent))
+            .foregroundStyle(Color.primary)
+            .symbol {
+                Circle().strokeBorder(Color.primary, lineWidth: 1.4).frame(width: 7, height: 7)
+            }
     }
+}
 
-    private func timeLabel(_ value: AxisValue, format: Date.FormatStyle) -> some AxisMark {
-        AxisValueLabel {
-            if let date = value.as(Date.self) {
-                Text(date, format: format)
-                    .font(.system(size: 9))
-                    .foregroundStyle(.tertiary)
+private struct LimitHatching: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path { path in
+            for offset in stride(from: rect.minX - rect.height, to: rect.maxX, by: 6) {
+                path.move(to: CGPoint(x: offset, y: rect.maxY))
+                path.addLine(to: CGPoint(x: offset + rect.height, y: rect.minY))
             }
         }
     }

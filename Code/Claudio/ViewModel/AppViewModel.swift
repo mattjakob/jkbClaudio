@@ -6,13 +6,17 @@ import Observation
 final class AppViewModel {
     let claude = ProviderMonitor(.claude)
     let codex = ProviderMonitor(.codex)
+    let github = GitHubMonitor()
     var selectedProvider: Provider = Provider(
         rawValue: UserDefaults.standard.string(forKey: "selectedProvider") ?? ""
     ) ?? .claude {
         didSet { UserDefaults.standard.set(selectedProvider.rawValue, forKey: "selectedProvider") }
     }
 
-    var selected: ProviderMonitor { monitor(for: selectedProvider) }
+    var enabled: [Provider] { Provider.allCases.filter { monitor(for: $0).enabled } }
+    var selected: ProviderMonitor {
+        monitor(for: enabled.contains(selectedProvider) ? selectedProvider : enabled.first ?? selectedProvider)
+    }
 
     func monitor(for provider: Provider) -> ProviderMonitor {
         provider == .claude ? claude : codex
@@ -21,11 +25,25 @@ final class AppViewModel {
     func startPolling() {
         claude.start()
         codex.start()
+        github.start()
+    }
+
+    func opened() {
+        claude.opened()
+        codex.opened()
+        github.opened()
+    }
+
+    func refresh() {
+        claude.refresh(manual: true)
+        codex.refresh(manual: true)
+        github.refresh()
     }
 
     func stopPolling() {
         claude.stop()
         codex.stop()
+        github.stop()
     }
 }
 
@@ -75,7 +93,8 @@ final class ProviderMonitor {
 
     var focused: UsageWindow? {
         guard let windows = snapshot?.windows else { return nil }
-        return windows.first { $0.id == selectedID } ?? windows.first
+        if let chosen = windows.first(where: { $0.id == selectedID }) { return chosen }
+        return windows.first { $0.duration == UsageWindow.week } ?? windows.first
     }
 
     var menuWindow: UsageWindow? {
