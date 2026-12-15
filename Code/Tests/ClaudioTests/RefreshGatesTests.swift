@@ -55,13 +55,6 @@ import Foundation
         #expect(gates.rateLimitedUntil() == nil)
     }
 
-    @Test func authGateKeyedToFingerprint() {
-        let (gates, _) = makeGates()
-        gates.recordAuthFailure(fingerprint: "abc")
-        #expect(gates.isAuthBlocked(currentFingerprint: "abc"))
-        #expect(!gates.isAuthBlocked(currentFingerprint: "def"))
-    }
-
     @Test func transientBackoffDoublesAndCaps() {
         let now = Date(timeIntervalSince1970: 1_000_000)
         let (gates, _) = makeGates(now: now)

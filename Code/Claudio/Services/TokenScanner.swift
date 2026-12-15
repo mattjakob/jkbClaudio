@@ -24,33 +24,23 @@ actor TokenScanner {
     private var cache: Cache?
 
     init(roots: [String]? = nil, cachePath: String? = nil) {
-        if let roots {
-            self.roots = roots
-        } else {
-            let home = FileManager.default.homeDirectoryForCurrentUser.path
-            var resolved: [String] = []
-            if let env = Foundation.ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"] {
-                resolved = env.split(separator: ",").map { "\($0)/projects" }
-            }
-            if resolved.isEmpty {
-                resolved = ["\(home)/.claude/projects", "\(home)/.config/claude/projects"]
-            }
-            self.roots = resolved
-        }
-        self.cachePath = cachePath
-            ?? NSHomeDirectory() + "/Library/Caches/Claudio/token-scan-v1.json"
+        self.roots = roots ?? [LocalFiles.claudeDirectory.appending(path: "projects").path]
+        self.cachePath = cachePath ?? URL.cachesDirectory.appending(path: "Claudio/token-scan.json").path
     }
 
     func snapshot() -> TokenUsageSnapshot {
         var cache = loadCache()
-        let fm = FileManager.default
+        let manager = FileManager.default
         let now = Date()
 
+        var changed = false
         for root in roots {
-            guard let enumerator = fm.enumerator(atPath: root) else { continue }
+            guard let enumerator = manager.enumerator(atPath: root) else { continue }
             for case let relative as String in enumerator where relative.hasSuffix(".jsonl") {
+                if Task.isCancelled { return .empty }
                 let path = "\(root)/\(relative)"
-                guard let attrs = try? fm.attributesOfItem(atPath: path),
+                guard URL(fileURLWithPath: path).isRegularLocalFile,
+                      let attrs = try? manager.attributesOfItem(atPath: path),
                       let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970,
                       let size = (attrs[.size] as? NSNumber)?.intValue else { continue }
 
@@ -60,15 +50,18 @@ actor TokenScanner {
                 if let prior, prior.mtime == mtime, prior.size == size { continue }
 
                 // Rewritten/truncated files reparse from zero.
-                let offset = (prior != nil && size >= prior!.parsedBytes) ? prior!.parsedBytes : 0
+                let offset = prior.flatMap { size > $0.size && $0.parsedBytes >= 0 ? $0.parsedBytes : nil } ?? 0
                 let parsedUpTo = parseTail(path: path, from: offset, into: &cache.entries)
+                changed = true
                 cache.files[path] = FileState(mtime: mtime, size: size, parsedBytes: parsedUpTo)
             }
         }
 
+        let count = cache.files.count + cache.entries.count
+        cache.files = cache.files.filter { now.timeIntervalSince1970 - $0.value.mtime <= Self.staleFileAge }
         pruneOldEntries(&cache, now: now)
         self.cache = cache
-        saveCache(cache)
+        if changed || count != cache.files.count + cache.entries.count { saveCache(cache) }
         return aggregate(cache, now: now)
     }
 
@@ -80,18 +73,31 @@ actor TokenScanner {
                            into entries: inout [String: ParsedTokenUsage]) -> Int {
         guard let handle = FileHandle(forReadingAtPath: path) else { return offset }
         defer { try? handle.close() }
-        guard (try? handle.seek(toOffset: UInt64(offset))) != nil,
-              let data = try? handle.readToEnd(), !data.isEmpty else { return offset }
+        guard (try? handle.seek(toOffset: UInt64(offset))) != nil else { return offset }
 
-        guard let lastNewline = data.lastIndex(of: UInt8(ascii: "\n")) else { return offset }
-        let complete = data[data.startIndex...lastNewline]
-
-        for line in complete.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: true) {
-            if let parsed = TokenLineParser.parse(Data(line), calendar: .current) {
-                entries[parsed.dedupKey] = parsed
+        var pending = Data()
+        var consumed = offset
+        var readBytes = offset
+        var oversized = false
+        while !Task.isCancelled, let chunk = try? handle.read(upToCount: 128 * 1024), !chunk.isEmpty {
+            var start = chunk.startIndex
+            while let end = chunk[start...].firstIndex(of: 0x0a) {
+                if !oversized && pending.count + end - start <= TokenLineParser.maxLineBytes {
+                    pending.append(chunk[start..<end])
+                    if let parsed = TokenLineParser.parse(pending, calendar: .current) {
+                        entries[parsed.dedupKey] = parsed
+                    }
+                }
+                pending.removeAll(keepingCapacity: true)
+                oversized = false
+                start = end + 1
+                consumed = readBytes + start
             }
+            readBytes += chunk.count
+            if pending.count + chunk.count - start > TokenLineParser.maxLineBytes { oversized = true }
+            if !oversized { pending.append(chunk[start...]) }
         }
-        return offset + complete.count
+        return consumed
     }
 
     // MARK: - Aggregation
@@ -126,10 +132,8 @@ actor TokenScanner {
 
     private func saveCache(_ cache: Cache) {
         let url = URL(fileURLWithPath: cachePath)
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
-                                                 withIntermediateDirectories: true)
         if let data = try? JSONEncoder().encode(cache) {
-            try? data.write(to: url, options: .atomic)
+            try? LocalFiles.write(data, to: url)
         }
     }
 }

@@ -11,9 +11,9 @@ import Foundation
 
     private func line(id: String, req: String, model: String = "claude-sonnet-5",
                       input: Int, output: Int, timestamp: String? = nil) -> String {
-        let ts = timestamp ?? ISO8601DateFormatter.standard.string(from: Date())
+        let stamp = timestamp ?? ISO8601DateFormatter.standard.string(from: Date())
         return """
-        {"type":"assistant","timestamp":"\(ts)","requestId":"\(req)","message":\
+        {"type":"assistant","timestamp":"\(stamp)","requestId":"\(req)","message":\
         {"id":"\(id)","model":"\(model)","usage":{"input_tokens":\(input),"output_tokens":\(output)}}}
         """
     }
@@ -99,5 +99,22 @@ import Foundation
                                    cachePath: root + "/cache.json")
         let snap = await scanner.snapshot()
         #expect(snap.todayTotal == TokenCounts())
+    }
+
+    @Test func spansReadBoundariesAndSkipsOversizeAndSymlinkedFiles() async throws {
+        let root = try makeRoot()
+        let record = line(id: "good", req: "r1", input: 10, output: 8)
+        let outside = URL(fileURLWithPath: root).deletingLastPathComponent().appending(path: "private.jsonl")
+        try (line(id: "skip", req: "r2", input: 7, output: 7) + "\n")
+            .write(to: outside, atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(atPath: root + "/link.jsonl", withDestinationPath: outside.path)
+        let content = String(repeating: "x", count: 128 * 1024 - 10) + "\n" + record + "\n"
+            + String(repeating: "y", count: TokenLineParser.maxLineBytes + 1) + "\n"
+            + line(id: "good2", req: "r3", input: 1, output: 4) + "\n"
+        try content.write(toFile: root + "/scan.jsonl", atomically: true, encoding: .utf8)
+        let scanner = TokenScanner(roots: [root], cachePath: root + "/cache.json")
+        let first = await scanner.snapshot()
+        #expect(first.todayTotal == TokenCounts(input: 11, output: 12))
+        #expect(await scanner.snapshot() == first)
     }
 }

@@ -8,7 +8,7 @@ let package = Package(
         .executableTarget(
             name: "Claudio",
             path: "Claudio",
-            exclude: ["Info.plist", "Claudio.entitlements"],
+            exclude: ["Info.plist"],
             resources: [.process("Resources")]
         ),
         .testTarget(

@@ -47,9 +47,9 @@ import Foundation
     }
 
     @Test func countsAddAndTotal() {
-        var a = TokenCounts(input: 1, output: 2, cacheCreate: 3, cacheRead: 4)
-        a.add(TokenCounts(input: 10, output: 20, cacheCreate: 30, cacheRead: 40))
-        #expect(a.total == 110)
+        var counts = TokenCounts(input: 1, output: 2, cacheCreate: 3, cacheRead: 4)
+        counts.add(TokenCounts(input: 10, output: 20, cacheCreate: 30, cacheRead: 40))
+        #expect(counts.total == 110)
     }
 
     @Test func percentageSharesSumTo100() {

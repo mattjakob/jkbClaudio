@@ -1,239 +1,133 @@
 import Charts
 import SwiftUI
 
-enum ChartRange: String {
-    case sevenDay
-    case fiveHour
+struct UsageChartCard: View {
+    let provider: Provider
+    let readings: [UsageReading]
+    @Binding var selectedID: String?
+    let snapshot: UsageSnapshot
+    let now: Date
 
-    var label: String {
-        switch self {
-        case .sevenDay: "Weekly"
-        case .fiveHour: "5-Hour"
+    var body: some View {
+        let focus = snapshot.windows.first { $0.id == selectedID } ?? snapshot.windows.first
+        VStack(alignment: .leading, spacing: 14) {
+            if !snapshot.details.isEmpty {
+                Text(snapshot.details.joined(separator: "  ·  "))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(snapshot.windows) { window in
+                UsageBar(window: window, provider: provider, focused: window.id == focus?.id,
+                         now: now) {
+                    selectedID = window.id
+                }
+            }
+            if let window = focus, window.isCurrent(at: now) {
+                Divider()
+                QuotaChart(window: window, readings: readings,
+                           color: window.color(for: provider), now: now)
+            }
         }
-    }
-
-    var duration: TimeInterval {
-        switch self {
-        case .sevenDay: 7 * 86400
-        case .fiveHour: 5 * 3600
-        }
+        .card()
     }
 }
 
-struct UsageChartCard: View {
+private struct QuotaChart: View {
+    struct Point: Identifiable {
+        let id: Date
+        let value: Double
+    }
+
+    let window: UsageWindow
     let readings: [UsageReading]
-    let weeklyUtilization: Double
-    let fiveHourUtilization: Double
-    let weeklyResetsAt: Date?
-    let fiveHourResetsAt: Date?
-    @Binding var range: ChartRange
-
-    private var altLabel: String {
-        range == .sevenDay ? "5-Hour" : "Weekly"
-    }
-
-    private var altUtilization: Double {
-        range == .sevenDay ? fiveHourUtilization : weeklyUtilization
-    }
-
-    private var altResetsAt: Date? {
-        range == .sevenDay ? fiveHourResetsAt : weeklyResetsAt
-    }
-
-    private var altPeriodSeconds: TimeInterval {
-        range == .sevenDay ? 5 * 3600 : 7 * 86400
-    }
-
-    private var currentUtilization: Double {
-        range == .sevenDay ? weeklyUtilization : fiveHourUtilization
-    }
-
-    private var barColor: Color {
-        if currentUtilization >= 80 { return .widgetRed }
-        if currentUtilization >= 60 { return .widgetYellow }
-        return .white
-    }
-
-    private var resetText: String {
-        let resetsAt = range == .sevenDay ? weeklyResetsAt : fiveHourResetsAt
-        guard let resetsAt else { return "" }
-        return "Resets \(formatReset(resetsAt))"
-    }
+    let color: Color
+    let now: Date
 
     var body: some View {
-        let end = (range == .sevenDay ? weeklyResetsAt : fiveHourResetsAt) ?? Date()
-        let start = end.addingTimeInterval(-range.duration)
-        let filtered = chartReadings(from: readings, start: start, end: end)
-
-        VStack(alignment: .leading, spacing: 8) {
+        let end = window.duration == nil ? now : window.resetsAt ?? now
+        let start = end.addingTimeInterval(-(window.duration ?? UsageWindow.week))
+        let points = readings.compactMap { reading -> Point? in
+            guard reading.timestamp >= start, reading.timestamp <= end,
+                  let value = reading.values[window.id] else { return nil }
+            return Point(id: reading.timestamp, value: value)
+        }
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(range.label)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text("\(window.name) trend").fontWeight(.medium).lineLimit(1)
                 Spacer()
-                Text("\(Int(currentUtilization))%")
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(barColor)
+                if let pace = pace(start: start, end: end) {
+                    Text(pace).foregroundStyle(.secondary)
+                }
             }
-
-            if filtered.count >= 2 {
-                chartView(filtered: filtered, start: start, end: end)
+            .font(.caption)
+            if points.isEmpty {
+                Text("Waiting for a reading").font(.caption).foregroundStyle(.secondary)
             } else {
-                Text("Collecting usage data...")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .frame(height: 80)
-            }
-
-            HStack {
-                Text(resetText)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-            }
-
-            UsageBar(
-                label: altLabel,
-                utilization: altUtilization,
-                resetsAt: altResetsAt,
-                periodSeconds: altPeriodSeconds
-            )
-            .padding(.top, 4)
-        }
-        .padding(14)
-        .contentShape(Rectangle())
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12))
-        .onTapGesture {
-            withAnimation(.easeInOut(duration: 0.2)) {
-                range = range == .sevenDay ? .fiveHour : .sevenDay
-            }
-        }
-        .onHover { hovering in
-            if hovering {
-                NSCursor.pointingHand.push()
-            } else {
-                NSCursor.pop()
+                chart(points, start: start, end: end)
             }
         }
     }
 
-    private func chartReadings(from readings: [UsageReading], start: Date, end: Date) -> [UsageReading] {
-        let filtered = readings.filter { $0.timestamp >= start && $0.timestamp <= end }
-        if filtered.count == 1, let only = filtered.first {
-            let synthetic = UsageReading(timestamp: start, weekly: only.weekly, fiveHour: only.fiveHour)
-            return [synthetic] + filtered
-        }
-        return filtered
+    private func pace(start: Date, end: Date) -> String? {
+        guard window.duration != nil, window.resetsAt != nil, let last = readings.last else { return nil }
+        let share = last.timestamp.timeIntervalSince(start) / end.timeIntervalSince(start)
+        guard share > 0.05, share < 1 else { return nil }
+        let difference = Int((window.utilization - share * 100).rounded())
+        if difference > 5 { return "\(difference) pts over pace" }
+        if difference < -5 { return "\(-difference) pts under pace" }
+        return "On pace"
     }
 
-    private func projectionEndValue(filtered: [UsageReading], start: Date, end: Date) -> Double? {
-        guard let last = filtered.last, end > last.timestamp else { return nil }
-        let lastValue = range == .sevenDay ? last.weekly : last.fiveHour
-        let elapsed = last.timestamp.timeIntervalSince(start)
-        guard elapsed > min(range.duration * 0.05, 3600) else { return nil }
-        let remaining = end.timeIntervalSince(last.timestamp)
-        return lastValue + (lastValue / elapsed) * remaining
-    }
-
-    private func chartView(filtered: [UsageReading], start: Date, end: Date) -> some View {
-        let color = barColor
-        let projEnd = projectionEndValue(filtered: filtered, start: start, end: end)
-        let projColor: Color = if let projEnd {
-            projEnd >= 80 ? .widgetRed : projEnd >= 60 ? .widgetYellow : .white
-        } else { .white }
-
-        return Chart {
-            ForEach(Array(filtered.enumerated()), id: \.offset) { _, reading in
-                let value = range == .sevenDay ? reading.weekly : reading.fiveHour
-
-                AreaMark(
-                    x: .value("Time", reading.timestamp),
-                    y: .value("Usage", value)
-                )
-                .foregroundStyle(
-                    .linearGradient(
-                        colors: [color.opacity(0.3), color.opacity(0.02)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-                .interpolationMethod(.catmullRom)
-
-                LineMark(
-                    x: .value("Time", reading.timestamp),
-                    y: .value("Usage", value),
-                    series: .value("S", "actual")
-                )
-                .foregroundStyle(color.opacity(0.8))
-                .lineStyle(StrokeStyle(lineWidth: 1.5))
-                .interpolationMethod(.catmullRom)
+    private func chart(_ points: [Point], start: Date, end: Date) -> some View {
+        Chart {
+            if window.duration != nil && window.resetsAt != nil {
+                LineMark(x: .value("Start", start), y: .value("Even pace", 0),
+                         series: .value("Series", "pace"))
+                    .foregroundStyle(.secondary.opacity(0.5))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 4]))
+                LineMark(x: .value("Reset", end), y: .value("Even pace", 100),
+                         series: .value("Series", "pace"))
+                    .foregroundStyle(.secondary.opacity(0.5))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 4]))
             }
-
-            if let projEnd, let last = filtered.last {
-                let lastValue = range == .sevenDay ? last.weekly : last.fiveHour
-
-                LineMark(
-                    x: .value("Time", last.timestamp),
-                    y: .value("Usage", lastValue),
-                    series: .value("S", "proj")
-                )
-                .foregroundStyle(projColor.opacity(0.6))
-                .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
-
-                LineMark(
-                    x: .value("Time", end),
-                    y: .value("Usage", projEnd),
-                    series: .value("S", "proj")
-                )
-                .foregroundStyle(projColor.opacity(0.6))
-                .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+            ForEach(points) { point in
+                AreaMark(x: .value("Time", point.id), y: .value("Used", point.value))
+                    .foregroundStyle(.linearGradient(colors: [color.opacity(0.35), color.opacity(0.02)],
+                                                     startPoint: .top, endPoint: .bottom))
+                LineMark(x: .value("Time", point.id), y: .value("Used", point.value),
+                         series: .value("Series", "recorded"))
+                    .foregroundStyle(color)
+            }
+            if let last = points.last {
+                PointMark(x: .value("Latest", last.id), y: .value("Used", last.value))
+                    .foregroundStyle(color)
             }
         }
         .chartLegend(.hidden)
         .chartXScale(domain: start...end)
+        .chartYScale(domain: 0...100)
         .chartXAxis {
-            if range == .fiveHour {
-                let ticks = stride(from: start, through: end, by: 3600).map { $0 }
-                AxisMarks(values: ticks) { value in
-                    AxisValueLabel {
-                        if let date = value.as(Date.self) {
-                            Text(date, format: .dateTime.hour())
-                                .font(.system(size: 9))
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                }
-            } else {
-                AxisMarks(values: .automatic(desiredCount: 7)) { value in
-                    AxisValueLabel {
-                        if let date = value.as(Date.self) {
+            AxisMarks(values: .automatic(desiredCount: 4)) { value in
+                AxisValueLabel {
+                    if let date = value.as(Date.self) {
+                        if end.timeIntervalSince(start) > 86400 {
                             Text(date, format: .dateTime.weekday(.abbreviated))
-                                .font(.system(size: 9))
-                                .foregroundStyle(.tertiary)
+                        } else {
+                            Text(date, format: .dateTime.hour().minute())
                         }
                     }
                 }
             }
         }
         .chartYAxis {
-            let yMax = max(projEnd ?? 100, 100)
-            let ticks: [Int] = yMax > 100
-                ? [0, 50, 100, Int(ceil(yMax / 10) * 10)]
-                : [0, 50, 100]
-            AxisMarks(values: ticks) { value in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.3))
-                    .foregroundStyle(.white.opacity(0.1))
+            AxisMarks(values: [0, 50, 100]) { value in
+                AxisGridLine()
                 AxisValueLabel {
-                    if let v = value.as(Int.self) {
-                        Text("\(v)")
-                            .font(.system(size: 9))
-                            .foregroundStyle(.tertiary)
-                    }
+                    if let amount = value.as(Int.self) { Text("\(amount)%") }
                 }
             }
         }
-        .chartYScale(domain: 0...max(projEnd ?? 100, 100))
-        .frame(height: 80)
+        .frame(height: 100)
+        .help("Solid line shows recorded usage. The dashed guide shows an even pace across the window.")
     }
 }
