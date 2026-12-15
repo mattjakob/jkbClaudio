@@ -25,14 +25,14 @@ Sign in to github.com with [GitHub CLI](https://cli.github.com/). Under **Settin
 
 The account views use the 100 most recently pushed repositories, excluding archived and disabled entries. Claudio checks the six most recent for push details at startup and detects changes to the list on later checks. Active workflows and recent pushes get faster checks. Other repositories rotate through checks for manual and scheduled runs. These checks are periodic, so a short run may first appear as completed. Claudio uses the latest ten activities and ten workflow runs per checked repository.
 
-Click a branch to open its commit or a workflow to open its run. The two links have separate timestamps because runs can start independently of pushes. Expand the count alongside a workflow to see additional results.
+Each row shows the repository and latest commit title, then the most recent event, its status and age. Click the title to open the commit or the event to open the corresponding commit or workflow run. Hover for details. The menu bar still shows active workflows when a newer event takes their place in the panel.
 
 ## Privacy and permissions
 
 - In **Settings**, opt into **Token and session details** separately for each provider. Claude reads local session registrations and project transcripts to count today’s tokens by model, plus process statistics for registered PIDs. Codex requests account token totals with `account/usage/read` and recent OpenAI thread metadata with `thread/list`. These totals cover different scopes. Session cards show up to five projects.
 - **Usage alerts** requests notification permission only when you enable it. Alerts start after the first reading and apply to new threshold crossings.
 - Claudio opens no listening port, controls no terminal and never reads or copies provider credentials. Provider tools handle their own authentication. The app runs with hardened runtime outside App Sandbox to use the installed CLI and local files.
-- GitHub uses authenticated, read-only requests through the selected CLI. Claudio saves the CLI path, your repository selection and rate-limit deadlines. Activity and HTTP validators stay in memory. Disconnecting stops polling without signing out of GitHub.
+- GitHub uses authenticated, read-only requests through the selected CLI. Claudio saves the CLI path, your repository selection and rate-limit deadlines. Activity, commit titles and HTTP validators stay in memory. Disconnecting stops polling without signing out of GitHub.
 - History and the Claude limit snapshot live in `~/Library/Application Support/Claudio`. The optional local token index lives in `~/Library/Caches/Claudio`. These files are owner-only. The app does not save prompts or thread previews.
 - Disconnect Claude before moving or uninstalling Claudio to restore the previous status line. Disconnecting Codex stops polling without signing you out.
 

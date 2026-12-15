@@ -19,9 +19,10 @@ private func unchanged() throws -> GitHubResponse {
     try GitHubResponse(data: Data("HTTP/2.0 304 Not Modified\r\n\r\n".utf8))
 }
 
-private func activity(_ type: String) -> String {
-    let hash = String(repeating: "4a", count: 20)
-    return """
+private let pushSHA = String(repeating: "4a", count: 20)
+
+private func activity(_ type: String, hash: String = pushSHA) -> String {
+    """
     {"activity_type":"\(type)","timestamp":"2026-11-02T10:00:00Z","ref":"refs/heads/feat/chart","after":"\(hash)"}
     """
 }
@@ -29,8 +30,79 @@ private func activity(_ type: String) -> String {
 private func run(_ status: String, result: String = "null", identifier: Int = 20) -> String {
     """
     {"id":\(identifier),"workflow_id":88,"name":"Build","head_branch":"main","status":"\(status)",
-     "conclusion":\(result),"updated_at":"2026-11-02T10:00:30Z"}
+     "conclusion":\(result),"updated_at":"2026-11-02T10:00:30Z",
+     "head_commit":{"id":"\(pushSHA)","message":"Update dashboard\\n\\nDetails"}}
     """
+}
+
+@Suite struct GitHubRowTests {
+    @Test func prefersNewestEventWhileStillTrackingAnOlderRun() {
+        let stamp = Date()
+        let push = GitHubPush(activityType: "push", timestamp: stamp, ref: "main", after: pushSHA)
+        let running = GitHubRun(id: 1, workflowId: 2, name: "Test", headBranch: nil, status: "in_progress",
+                                conclusion: nil, updatedAt: stamp.addingTimeInterval(-10))
+        let recent = GitHubActivity(id: "me/project", push: push, runs: [running])
+        #expect(recent.active)
+        #expect(recent.latest == stamp)
+        #expect(recent.latestEvent?.state.summary == "Done")
+        let failed = GitHubRun(id: 2, workflowId: 3, name: "Build", headBranch: nil, status: "completed",
+                               conclusion: "failure", updatedAt: stamp.addingTimeInterval(5))
+        let updated = GitHubActivity(id: recent.id, push: push, runs: [running, failed])
+        #expect(updated.active)
+        #expect(updated.latest == failed.updatedAt)
+        #expect(updated.latestEvent?.state.summary == "Error")
+        let tied = GitHubActivity(id: recent.id, push: push, runs: [
+            GitHubRun(id: 3, workflowId: 4, name: nil, headBranch: nil, status: "in_progress",
+                      conclusion: nil, updatedAt: stamp)
+        ])
+        #expect(tied.latestEvent?.state.summary == "Running")
+    }
+
+    @Test func looksUpOnlyThePushedCommitAndCachesItsFirstLine() async throws {
+        let secondSHA = String(repeating: "b8", count: 20)
+        try await confirmation("One lookup per distinct push", expectedCount: 2) { requested in
+            let client = StubGitHub { path, tag in
+                if path.contains("/activity?") {
+                    if tag == nil { return try reply("[\(activity("push"))]") }
+                    if tag == "v1" { return try reply("[\(activity("push", hash: secondSHA))]", tag: "v2") }
+                    return try unchanged()
+                }
+                if path.contains("/actions/") { return try reply("{\"workflow_runs\":[]}") }
+                requested()
+                let sha = path.hasSuffix(pushSHA) ? pushSHA : secondSHA
+                #expect(path == "repos/me/project/git/commits/\(sha)")
+                let title = sha == pushSHA ? "First change" : "Latest change"
+                return try reply("""
+                {"sha":"\(sha)","message":"\(title)\\r\\n\\r\\nMessage body"}
+                """)
+            }
+            let service = GitHubService(client: client, scope: .selected(["me/project"]))
+            let first = try await service.fetch(followUp: false)
+            #expect(first.repositories.first?.commit?.title == "First change")
+            #expect(first.repositories.first?.latestEvent?.state.summary == "Done")
+            for _ in 0..<2 {
+                let updated = try await service.fetch(followUp: false)
+                #expect(updated.repositories.first?.commit?.title == "Latest change")
+                #expect(updated.repositories.first?.commit?.sha == secondSHA)
+            }
+        }
+    }
+
+    @Test func unavailableTitleNeverShowsAnUnrelatedCommitOrHidesAnAction() async throws {
+        let hash = String(repeating: "6c", count: 20)
+        let client = StubGitHub { path, _ in
+            if path.contains("/activity?") { return try reply("[\(activity("push", hash: hash))]") }
+            if path.contains("/actions/") { return try reply("{\"workflow_runs\":[\(run("in_progress"))]}") }
+            #expect(path == "repos/me/project/git/commits/\(hash)")
+            throw GitHubError.denied
+        }
+        let result = try await GitHubService(client: client, scope: .selected(["me/project"])).fetch(followUp: false)
+        let row = try #require(result.repositories.first)
+        #expect(row.commit == nil)
+        #expect(row.push?.after == hash)
+        #expect(row.latestEvent?.state.summary == "Running")
+        #expect(result.issue == nil)
+    }
 }
 
 @Suite struct GitHubTests {
@@ -132,9 +204,12 @@ private func run(_ status: String, result: String = "null", identifier: Int = 20
         let first = try await service.fetch(followUp: false)
         #expect(first.activeRunState == .running)
         #expect(first.repositories.first?.push?.branch == "feat/chart")
+        #expect(first.repositories.first?.commit?.title == "Update dashboard")
+        #expect(first.repositories.first?.latestEvent?.state.summary == "Running")
         let second = try await service.fetch(followUp: true)
         #expect(second.activeRunState == nil)
         #expect(second.repositories.first?.runs.first?.state == .success)
+        #expect(second.repositories.first?.latestEvent?.state.summary == "Done")
         let third = try await service.fetch(followUp: false)
         #expect(third.repositories.first?.push?.branch == "feat/chart")
         #expect(third.repositories.first?.runs.first?.state == .success)
@@ -151,6 +226,8 @@ private func run(_ status: String, result: String = "null", identifier: Int = 20
         #expect(result.activeRunState == .queued)
         #expect(result.repositories.first?.runs.map(\.state) == [.queued, .failure])
         #expect(result.repositories.first?.push == nil)
+        #expect(result.repositories.first?.commit?.title == "Update dashboard")
+        #expect(result.repositories.first?.latestEvent?.state.summary == "Error")
     }
 
     @Test @MainActor func menuIconPrioritizesRunningWorkflowsAndReturnsToUsage() throws {

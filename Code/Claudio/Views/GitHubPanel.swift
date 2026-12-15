@@ -17,7 +17,7 @@ struct GitHubPanel: View {
             if !feed.repositories.isEmpty {
                 let visible = expanded ? feed.repositories : Array(feed.repositories.prefix(max(3, activeCount)))
                 ForEach(visible) { activity in
-                    RepositoryRow(activity: activity, owner: feed.owner, now: now)
+                    RepositoryRow(activity: activity, now: now)
                     if activity.id != visible.last?.id {
                         Divider()
                     }
@@ -38,6 +38,7 @@ struct GitHubPanel: View {
                 .frame(width: 18)
             Text("GitHub")
                 .font(.panelTitle)
+                .help(monitor.lastUpdate.map { "Last check \($0.formatted())" } ?? "GitHub")
             if let owner = feed.owner {
                 Text("@\(owner)")
                     .font(.readout)
@@ -45,19 +46,23 @@ struct GitHubPanel: View {
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
-            if let date = monitor.lastUpdate {
-                Text(ageText(since: date, now: now))
-                    .font(.scaleLabel)
-                    .foregroundStyle(.secondary)
-                    .fixedSize()
-                    .help("Last check \(date.formatted())")
-            }
             if feed.repositories.count > max(3, activeCount) {
-                Button(expanded ? "Show less" : "Show all (\(feed.repositories.count))") {
+                Button {
                     expanded.toggle()
+                } label: {
+                    HStack(spacing: 5) {
+                        Text("\(feed.repositories.count) repos")
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                    }
+                    .font(.scaleLabel.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .frame(height: 20)
+                    .contentShape(Rectangle())
                 }
-                .panelAction()
+                .buttonStyle(.plain)
                 .fixedSize()
+                .accessibilityLabel(expanded ? "Show fewer repositories"
+                    : "Show all \(feed.repositories.count) repositories")
             }
         }
     }
@@ -65,120 +70,93 @@ struct GitHubPanel: View {
 
 private struct RepositoryRow: View {
     let activity: GitHubActivity
-    let owner: String?
     let now: Date
-    @State private var expanded = false
 
-    private var title: String {
-        guard let owner, activity.id.hasPrefix("\(owner)/") else { return activity.id }
-        return String(activity.id.dropFirst(owner.count + 1))
-    }
+    private var repositoryURL: String { "https://github.com/\(activity.id)" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                if let url = URL(string: "https://github.com/\(activity.id)") {
-                    Link(title, destination: url)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if let url = URL(string: repositoryURL), let name = activity.id.split(separator: "/").last {
+                    Link(String(name), destination: url)
                         .font(.system(size: 12, weight: .semibold, design: .monospaced))
                         .foregroundStyle(.primary)
                         .truncationMode(.middle)
                         .help(activity.id)
                 }
-                Spacer(minLength: 0)
-                if let push = activity.push {
-                    pushLink(push)
+                if let commit = activity.commit, let title = commit.title,
+                   GitHubCommit.isValidSHA(commit.sha), let url = URL(string: "\(repositoryURL)/commit/\(commit.sha)") {
+                    separator
+                    Link(destination: url) {
+                        Text(verbatim: title)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    .help("\(title)\n\(activity.id) · \(commit.sha.prefix(7))")
                 }
             }
-            let shown = expanded ? activity.runs : Array(activity.runs.prefix(1))
-            ForEach(shown) { run in
-                HStack(spacing: 6) {
-                    workflowLink(run)
-                    if run.id == shown.first?.id && activity.runs.count > 1 {
-                        Button {
-                            expanded.toggle()
-                        } label: {
-                            HStack(spacing: 3) {
-                                if !expanded, let issue = activity.runs.dropFirst().first(where: { $0.state.failed }) {
-                                    Image(systemName: issue.state.symbol)
-                                        .foregroundStyle(.primary)
-                                        .accessibilityLabel(issue.state.rawValue)
-                                }
-                                Text(expanded ? "Less" : "+\(activity.runs.count - 1)")
-                            }
+            if let event = activity.latestEvent, let url = URL(string: repositoryURL + event.path) {
+                Link(destination: url) {
+                    HStack(spacing: 6) {
+                        Text(event.name)
+                            .readoutLabel()
+                        separator
+                        HStack(spacing: 4) {
+                            Image(systemName: event.state.symbol)
+                                .accessibilityHidden(true)
+                            Text(event.state.summary.uppercased())
+                                .fontWeight(.semibold)
                         }
-                        .font(.scaleLabel.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                        .help(expanded ? "Collapse workflows" : "Show more workflows")
+                        .foregroundStyle(event.state.active || event.state.failed ? Color.primary : .secondary)
+                        Spacer(minLength: 0)
+                        Text(event.age(at: now))
+                            .foregroundStyle(.secondary)
                     }
+                    .font(.scaleLabel)
+                    .contentShape(Rectangle())
                 }
+                .help(event.detail)
             }
         }
         .lineLimit(1)
         .buttonStyle(.plain)
     }
 
-    @ViewBuilder private func pushLink(_ push: GitHubPush) -> some View {
-        if let url = URL(string: "https://github.com/\(activity.id)/commit/\(push.after)") {
-            Link(destination: url) {
-                HStack(spacing: 5) {
-                    if push.activityType == "push" {
-                        Image(systemName: "arrow.up.circle")
-                    } else {
-                        Text(push.verb)
-                    }
-                    Text(push.branch).truncationMode(.middle)
-                    Text(push.after.prefix(7))
-                        .foregroundStyle(.primary)
-                    age(push.timestamp)
-                }
-                .font(.scaleLabel)
-                .foregroundStyle(.secondary)
-            }
-            .help("\(push.verb) \(push.branch) · \(push.after.prefix(7)) · \(push.timestamp.formatted())")
-            .accessibilityLabel("\(push.verb) \(push.branch) \(push.timestamp.formatted())")
+    private var separator: some View {
+        Text("/")
+            .font(.readout)
+            .foregroundStyle(.tertiary)
+            .fixedSize()
+            .accessibilityHidden(true)
+    }
+}
+
+private extension GitHubEvent {
+    func age(at now: Date) -> String {
+        if now.timeIntervalSince(date) < UsageWindow.week { return ageText(since: date, now: now) }
+        return date.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated))
+    }
+
+    var name: String {
+        switch self {
+        case .commit: "Commit"
+        case .action: "Action"
         }
     }
 
-    private func age(_ date: Date) -> some View {
-        Text(ageText(since: date, now: now))
-            .font(.scaleLabel)
-            .foregroundStyle(.secondary)
-            .fixedSize()
-            .frame(minWidth: 48, alignment: .trailing)
+    var path: String {
+        switch self {
+        case .commit(let push): "/commit/\(push.after)"
+        case .action(let run): "/actions/runs/\(run.id)"
+        }
     }
 
-    @ViewBuilder private func workflowLink(_ run: GitHubRun) -> some View {
-        if let url = URL(string: "https://github.com/\(activity.id)/actions/runs/\(run.id)") {
-            Link(destination: url) {
-                HStack(spacing: 5) {
-                    Image(systemName: run.state.symbol)
-                        .foregroundStyle(run.state.active || run.state.failed ? Color.primary : .secondary)
-                        .frame(width: 12)
-                    Text(run.title)
-                        .truncationMode(.middle)
-                    if let branch = run.headBranch, branch != activity.push?.branch {
-                        Text(branch)
-                            .font(.scaleLabel)
-                            .foregroundStyle(.secondary)
-                            .truncationMode(.middle)
-                    }
-                    Spacer(minLength: 0)
-                    Text(run.state.rawValue.uppercased())
-                        .font(.scaleLabel.weight(.semibold))
-                        .foregroundStyle(run.state.failed ? Color(nsColor: .windowBackgroundColor) : .primary)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(run.state.failed ? Color.primary : .clear, in: .rect(cornerRadius: 3))
-                        .fixedSize()
-                    age(run.updatedAt)
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .contentShape(Rectangle())
-            }
-            .help([run.title, run.headBranch, run.state.rawValue, run.updatedAt.formatted()]
-                .compactMap { $0 }.joined(separator: " · "))
+    var detail: String {
+        switch self {
+        case .commit(let push):
+            "\(push.verb) \(push.branch) · \(push.after.prefix(7)) · \(date.formatted())"
+        case .action(let run):
+            [run.title, run.headBranch, run.state.rawValue, date.formatted()].compactMap { $0 }.joined(separator: " · ")
         }
     }
 }

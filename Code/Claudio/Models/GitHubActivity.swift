@@ -62,8 +62,7 @@ struct GitHubPush: Decodable, Sendable {
 
     var isPush: Bool {
         ["push", "force_push", "pr_merge", "merge_queue_merge", "branch_creation"].contains(activityType)
-            && [40, 64].contains(after.count) && after.allSatisfy(\.isHexDigit)
-            && after.contains(where: { $0 != "0" })
+            && GitHubCommit.isValidSHA(after)
     }
 
     var branch: String {
@@ -78,6 +77,26 @@ struct GitHubPush: Decodable, Sendable {
         case "force_push": "Force pushed"
         default: "Pushed"
         }
+    }
+}
+
+struct GitHubCommit: Decodable, Sendable {
+    let sha: String
+    let title: String?
+
+    static func isValidSHA(_ value: String) -> Bool {
+        [40, 64].contains(value.count) && value.allSatisfy(\.isHexDigit) && value.contains { $0 != "0" }
+    }
+
+    private enum CodingKeys: String, CodingKey { case sha, id, message }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        // The Git database calls this field "sha", Actions calls it "id".
+        sha = try fields.decodeIfPresent(String.self, forKey: .sha) ?? fields.decode(String.self, forKey: .id)
+        let message = try fields.decodeIfPresent(String.self, forKey: .message)
+        title = message?.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(maxSplits: 1, whereSeparator: \.isNewline).first.map { String($0.prefix(256)) }
     }
 }
 
@@ -96,6 +115,12 @@ enum RunState: String, Sendable {
 
     var active: Bool { self == .running || self == .queued || self == .waiting }
     var failed: Bool { self == .failure || self == .timedOut || self == .actionRequired }
+
+    var summary: String {
+        if self == .success { return "Done" }
+        if failed { return "Error" }
+        return rawValue
+    }
 }
 
 struct GitHubRun: Decodable, Identifiable, Sendable {
@@ -110,6 +135,7 @@ struct GitHubRun: Decodable, Identifiable, Sendable {
     let status: String
     let conclusion: String?
     let updatedAt: Date
+    var headCommit: GitHubCommit?
 
     var state: RunState {
         switch status {
@@ -134,19 +160,45 @@ struct GitHubRun: Decodable, Identifiable, Sendable {
     var title: String { name ?? "Run #\(id)" }
 }
 
+enum GitHubEvent: Sendable {
+    case commit(GitHubPush)
+    case action(GitHubRun)
+
+    var date: Date {
+        switch self {
+        case .commit(let push): push.timestamp
+        case .action(let run): run.updatedAt
+        }
+    }
+
+    var state: RunState {
+        switch self {
+        case .commit: .success
+        case .action(let run): run.state
+        }
+    }
+}
+
 struct GitHubActivity: Identifiable, Sendable {
     let id: String
     let push: GitHubPush?
     let runs: [GitHubRun]
+    let commit: GitHubCommit?
+    let latestEvent: GitHubEvent?
 
     var active: Bool { runs.contains { $0.state.active } }
-    var latest: Date {
-        max(push?.timestamp ?? .distantPast, runs.map(\.updatedAt).max() ?? .distantPast)
-    }
+    var latest: Date { latestEvent?.date ?? .distantPast }
 
-    init(id: String, push: GitHubPush?, runs: [GitHubRun]) {
+    init(id: String, push: GitHubPush?, runs: [GitHubRun], commit: GitHubCommit? = nil) {
         self.id = id
         self.push = push
+        let newest = runs.max { $0.updatedAt < $1.updatedAt }
+        if let newest, newest.updatedAt >= (push?.timestamp ?? .distantPast) {
+            latestEvent = .action(newest)
+        } else {
+            latestEvent = push.map(GitHubEvent.commit)
+        }
+        self.commit = push == nil ? newest?.headCommit : commit
         // An overlapping run must not hide a still-running job. For completed
         // runs, keep the latest result for each workflow.
         var seen = Set<Int>()

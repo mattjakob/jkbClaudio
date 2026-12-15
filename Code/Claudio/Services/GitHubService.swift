@@ -1,7 +1,7 @@
 import Foundation
 
 /// A typed, memory-only validator cache. Never retain whole API responses
-/// (which may also contain commit messages, emails and actor details).
+/// (which may also contain message bodies, emails and actor details).
 private struct GitHubPage<Value: Decodable & Sendable> {
     private(set) var value: Value?
     private var etag: String?
@@ -27,6 +27,8 @@ private struct GitHubPage<Value: Decodable & Sendable> {
 private struct RepositoryCache {
     var activity = GitHubPage<[GitHubPush]>()
     var actions = GitHubPage<GitHubRun.Page>()
+    var commit: GitHubCommit?
+    private var failedLookup: (sha: String, retryAt: Date)?
     var lastPushStamp: Date?
     var checkedRuns: Date?
     var activityIssue: String?
@@ -34,6 +36,30 @@ private struct RepositoryCache {
 
     var push: GitHubPush? { activity.value?.first(where: \.isPush) }
     var runs: [GitHubRun] { actions.value?.workflowRuns ?? [] }
+
+    mutating func updateCommit(_ name: String, now: Date, using client: any GitHubRequesting) throws {
+        guard let sha = push?.after else {
+            failedLookup = nil
+            commit = nil
+            return
+        }
+        if commit?.sha == sha { return }
+        // A workflow can be for a different branch, or an older revision.
+        commit = runs.lazy.compactMap(\.headCommit).first { $0.sha == sha && $0.title != nil }
+        guard commit == nil else { return }
+        if let failedLookup, failedLookup.sha == sha, now < failedLookup.retryAt { return }
+        do {
+            let response = try client.get("repos/\(name)/git/commits/\(sha)", etag: nil)
+            guard let result = try? JSONDecoder().decode(GitHubCommit.self, from: response.body),
+                  result.sha == sha else { throw GitHubError.response }
+            commit = result
+            failedLookup = nil
+        } catch GitHubError.denied {
+            failedLookup = (sha, .distantFuture)
+        } catch GitHubError.response, GitHubError.unavailable, GitHubError.timeout {
+            failedLookup = (sha, now.addingTimeInterval(300))
+        }
+    }
 
     func activityPending(at now: Date) -> Bool {
         guard let lastPushStamp, now.timeIntervalSince(lastPushStamp) < 120 else { return false }
@@ -118,7 +144,17 @@ actor GitHubService {
         try Task.checkCancellation()
         guard GitHubScope.isRepository(name) else { throw GitHubError.invalidName }
         var entry = cache[name] ?? RepositoryCache()
-        if checkActivity {
+        do {
+            try entry.actions.update("repos/\(name)/actions/runs?per_page=10", using: client)
+            entry.actionsIssue = nil
+        } catch GitHubError.denied {
+            entry.actions = GitHubPage()
+            entry.actionsIssue = "Check access to \(name) and its workflows."
+        } catch GitHubError.response {
+            entry.actionsIssue = "Couldn’t read workflow runs for \(name)."
+        }
+        // A scheduled workflow can be the first activity we see in a quiet repository.
+        if checkActivity || (!entry.runs.isEmpty && entry.activity.value == nil && entry.activityIssue == nil) {
             do {
                 try entry.activity.update("repos/\(name)/activity?per_page=10", using: client)
                 entry.lastPushStamp = stamp
@@ -130,15 +166,7 @@ actor GitHubService {
                 entry.activityIssue = "Couldn’t read activity for \(name)."
             }
         }
-        do {
-            try entry.actions.update("repos/\(name)/actions/runs?per_page=10", using: client)
-            entry.actionsIssue = nil
-        } catch GitHubError.denied {
-            entry.actions = GitHubPage()
-            entry.actionsIssue = "Check access to \(name) and its workflows."
-        } catch GitHubError.response {
-            entry.actionsIssue = "Couldn’t read workflow runs for \(name)."
-        }
+        try entry.updateCommit(name, now: now, using: client)
         entry.checkedRuns = now
         cache[name] = entry
     }
@@ -146,7 +174,7 @@ actor GitHubService {
     private func feed(now: Date) -> GitHubFeed {
         let activities = cache.compactMap { name, entry -> GitHubActivity? in
             guard entry.push != nil || !entry.runs.isEmpty else { return nil }
-            return GitHubActivity(id: name, push: entry.push, runs: entry.runs)
+            return GitHubActivity(id: name, push: entry.push, runs: entry.runs, commit: entry.commit)
         }.sorted { left, right in
             if left.active != right.active { return left.active }
             if left.latest != right.latest { return left.latest > right.latest }
