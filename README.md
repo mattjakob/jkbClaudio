@@ -2,7 +2,7 @@
 
 <img src="https://raw.githubusercontent.com/mattjakob/jkbClaudio/main/Code/logo_icon.png" alt="Claudio" width="128">
 
-Claudio is a macOS 26+ menu bar monitor for Anthropic Claude Code and OpenAI Codex. Connect either provider or both. Select a provider and a usage window to put its percentage in the menu bar. The popover shows reset countdowns, up to seven days of recorded history and a dashed guide for even pacing.
+Claudio is a macOS 26+ menu bar monitor for Anthropic Claude Code and OpenAI Codex. Connect either provider or both. When both are connected, switch providers next to the settings button. Click the chart to switch which usage window appears in the menu bar. The popover shows reset countdowns, up to seven days of recorded history and a dashed projection of usage at the next reset.
 
 ## Set up
 

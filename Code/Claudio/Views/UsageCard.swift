@@ -1,57 +1,101 @@
 import SwiftUI
 
+func formatReset(_ date: Date) -> String {
+    let seconds = date.timeIntervalSinceNow
+    guard seconds > 0 else { return "now" }
+    let totalSeconds = Int(seconds)
+    let hours = totalSeconds / 3600
+    let minutes = (totalSeconds % 3600) / 60
+    if hours >= 24 {
+        return "in \(hours / 24)d \(hours % 24)h"
+    }
+    if hours > 0 {
+        return "in \(hours)h \(minutes)m"
+    }
+    return "in \(minutes)m"
+}
+
+extension UsageWindow {
+    var chartLabel: String { id == "fiveHour" ? "5-Hour" : name }
+
+    var barColor: Color {
+        if utilization >= 80 { return .widgetRed }
+        if utilization >= 60 { return .widgetYellow }
+        return .white
+    }
+}
+
+private enum PaceStatus {
+    case ahead(Int)
+    case onPace
+    case headroom(Int)
+    case unavailable
+}
+
+private func computePace(utilization: Double, resetsAt: Date?, periodSeconds: TimeInterval) -> PaceStatus {
+    guard let resetsAt, periodSeconds > 0 else { return .unavailable }
+    let elapsed = Date().timeIntervalSince(resetsAt.addingTimeInterval(-periodSeconds))
+    guard elapsed > periodSeconds * 0.05 else { return .unavailable }
+    let expected = min(elapsed / periodSeconds * 100, 100)
+    let diff = utilization - expected
+    if diff > 5 { return .ahead(Int(diff)) }
+    if diff < -5 { return .headroom(Int(-diff)) }
+    return .onPace
+}
+
 struct UsageBar: View {
     let window: UsageWindow
-    let provider: Provider
-    let focused: Bool
     let now: Date
-    let select: () -> Void
+
+    private var pace: PaceStatus {
+        guard let duration = window.duration else { return .unavailable }
+        return computePace(utilization: window.utilization, resetsAt: window.resetsAt, periodSeconds: duration)
+    }
+
+    private var paceTooltip: String {
+        switch pace {
+        case .ahead(let pct): "\(pct)% ahead — consider slowing down"
+        case .onPace: "On pace"
+        case .headroom(let pct): "\(pct)% headroom — you have capacity"
+        case .unavailable: ""
+        }
+    }
 
     var body: some View {
         let current = window.isCurrent(at: now)
-        let color = current ? window.color(for: provider) : .secondary
-        Button(action: select) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Image(systemName: focused ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(focused ? color : .secondary)
-                    Text(window.name).fontWeight(.medium).lineLimit(2)
-                    Spacer()
-                    Text(current ? window.percent : "—")
-                        .font(.body.monospacedDigit().weight(.semibold))
-                }
-                if current {
-                    GeometryReader { bounds in
-                        Capsule().fill(.primary.opacity(0.09))
-                            .overlay(alignment: .leading) {
-                                Capsule().fill(color).frame(width: bounds.size.width * window.utilization / 100)
-                            }
-                    }
-                    .frame(height: 6)
-                    .accessibilityHidden(true)
-                }
-                if let reset = window.resetsAt {
-                    Group {
-                        if current {
-                            Text("Resets in \(timeRemaining(until: reset))")
-                        } else {
-                            Text("Reset passed · Waiting for a new reading")
-                        }
-                    }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(window.chartLabel)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .help(reset.formatted(date: .abbreviated, time: .shortened))
+                Spacer()
+                Text(current ? "\(Int(window.utilization))%" : "—")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(window.barColor)
+            }
+
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(.white.opacity(0.1))
+                        .frame(height: 6)
+
+                    if current {
+                        Capsule()
+                            .fill(window.barColor)
+                            .frame(width: geo.size.width * window.utilization / 100, height: 6)
+                    }
                 }
             }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("Show \(window.name.lowercased()) in the chart and menu bar")
-        .accessibilityAddTraits(focused ? .isSelected : [])
-    }
+            .frame(height: 6)
 
-    private func timeRemaining(until reset: Date) -> String {
-        let duration = Duration.seconds(max(60, reset.timeIntervalSince(now)))
-        return duration.formatted(.units(allowed: [.days, .hours, .minutes], width: .narrow, maximumUnitCount: 2))
+            if let reset = window.resetsAt {
+                Text(current ? "Resets \(formatReset(reset))" : "Waiting for an update")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .help(paceTooltip)
+            }
+        }
     }
 }

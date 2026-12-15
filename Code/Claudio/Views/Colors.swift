@@ -1,21 +1,7 @@
 import SwiftUI
 
-extension Provider {
-    var accent: Color { self == .claude ? .orange : .teal }
-}
-
-extension UsageWindow {
-    func color(for provider: Provider) -> Color {
-        if utilization >= 90 { return .red }
-        if utilization >= 80 { return .yellow }
-        return provider.accent
-    }
-}
-
-extension View {
-    func card() -> some View {
-        padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 16))
-    }
+extension Color {
+    static let widgetActive = Color(red: 0x8E / 255, green: 0xA6 / 255, blue: 0xFF / 255)
+    static let widgetYellow = Color(red: 0xE9 / 255, green: 0x9A / 255, blue: 0x02 / 255)
+    static let widgetRed = Color(red: 0xFF / 255, green: 0x5C / 255, blue: 0x5C / 255)
 }
