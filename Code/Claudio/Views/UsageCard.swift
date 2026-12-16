@@ -66,10 +66,8 @@ struct UsageCard: View {
                 .frame(width: 18)
             Text(provider.name)
                 .font(.panelTitle)
+                .frame(minWidth: 50, alignment: .leading)
             if let focused = monitor.focused {
-                Text("/")
-                    .font(.readout)
-                    .foregroundStyle(.tertiary)
                 Text(focused.chartLabel)
                     .readoutLabel()
                     .lineLimit(1)

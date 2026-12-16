@@ -44,12 +44,14 @@ private func run(_ status: String, result: String = "null", identifier: Int = 20
         let recent = GitHubActivity(id: "me/project", push: push, runs: [running])
         #expect(recent.active)
         #expect(recent.latest == stamp)
+        #expect(recent.latestEvent?.name == "Push to main")
         #expect(recent.latestEvent?.state.summary == "Done")
         let failed = GitHubRun(id: 2, workflowId: 3, name: "Build", headBranch: nil, status: "completed",
                                conclusion: "failure", updatedAt: stamp.addingTimeInterval(5))
         let updated = GitHubActivity(id: recent.id, push: push, runs: [running, failed])
         #expect(updated.active)
         #expect(updated.latest == failed.updatedAt)
+        #expect(updated.latestEvent?.name == "Build")
         #expect(updated.latestEvent?.state.summary == "Error")
         let tied = GitHubActivity(id: recent.id, push: push, runs: [
             GitHubRun(id: 3, workflowId: 4, name: nil, headBranch: nil, status: "in_progress",
@@ -138,7 +140,7 @@ private func run(_ status: String, result: String = "null", identifier: Int = 20
         #expect(initial.repositories.map(\.id) == ["person/old"])
         let refreshed = try await service.fetch(followUp: false)
         #expect(refreshed.repositories.map(\.id) == ["person/new"])
-        #expect(refreshed.repositories.first?.push?.verb == "Force pushed")
+        #expect(refreshed.repositories.first?.latestEvent?.name == "Force push to feat/chart")
     }
 
     @Test func handlesPushArrivingAfterCatalogUpdate() async throws {
@@ -259,7 +261,7 @@ private func run(_ status: String, result: String = "null", identifier: Int = 20
         let service = GitHubService(client: client, scope: .selected(["me/private", "me/public"]))
         let result = try await service.fetch(followUp: false)
         #expect(result.repositories.map(\.id) == ["me/public", "me/private"])
-        #expect(result.repositories.last?.push?.verb == "Merged")
+        #expect(result.repositories.last?.latestEvent?.name == "Merge into feat/chart")
         #expect(result.issue?.contains("me/private") == true)
     }
 

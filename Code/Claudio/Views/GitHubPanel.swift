@@ -38,6 +38,7 @@ struct GitHubPanel: View {
                 .frame(width: 18)
             Text("GitHub")
                 .font(.panelTitle)
+                .frame(minWidth: 50, alignment: .leading)
                 .help(monitor.lastUpdate.map { "Last check \($0.formatted())" } ?? "GitHub")
             if let owner = feed.owner {
                 Text("@\(owner)")
@@ -72,21 +73,23 @@ private struct RepositoryRow: View {
     let activity: GitHubActivity
     let now: Date
 
+    // Align the repository and status with the outer usage metrics.
+    private let columnWidth: CGFloat = 105
     private var repositoryURL: String { "https://github.com/\(activity.id)" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
                 if let url = URL(string: repositoryURL), let name = activity.id.split(separator: "/").last {
                     Link(String(name), destination: url)
                         .font(.system(size: 12, weight: .semibold, design: .monospaced))
                         .foregroundStyle(.primary)
                         .truncationMode(.middle)
+                        .frame(width: columnWidth, alignment: .leading)
                         .help(activity.id)
                 }
                 if let commit = activity.commit, let title = commit.title,
                    GitHubCommit.isValidSHA(commit.sha), let url = URL(string: "\(repositoryURL)/commit/\(commit.sha)") {
-                    separator
                     Link(destination: url) {
                         Text(verbatim: title)
                             .font(.system(size: 12))
@@ -97,20 +100,15 @@ private struct RepositoryRow: View {
             }
             if let event = activity.latestEvent, let url = URL(string: repositoryURL + event.path) {
                 Link(destination: url) {
-                    HStack(spacing: 6) {
-                        Text(event.name)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(event.kind)
                             .readoutLabel()
-                        separator
-                        HStack(spacing: 4) {
-                            Image(systemName: event.state.symbol)
-                                .accessibilityHidden(true)
-                            Text(event.state.summary.uppercased())
-                                .fontWeight(.semibold)
-                        }
-                        .foregroundStyle(event.state.active || event.state.failed ? Color.primary : .secondary)
-                        Spacer(minLength: 0)
-                        Text(event.age(at: now))
+                            .fixedSize()
+                        Text(verbatim: event.name)
+                            .font(.system(size: 11))
                             .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        status(event)
                     }
                     .font(.scaleLabel)
                     .contentShape(Rectangle())
@@ -122,22 +120,28 @@ private struct RepositoryRow: View {
         .buttonStyle(.plain)
     }
 
-    private var separator: some View {
-        Text("/")
-            .font(.readout)
-            .foregroundStyle(.tertiary)
-            .fixedSize()
-            .accessibilityHidden(true)
+    private func status(_ event: GitHubEvent) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            Text(event.state.summary.uppercased())
+                .fontWeight(.semibold)
+                .foregroundStyle(event.state.active || event.state.failed ? Color.primary : .secondary)
+            Spacer(minLength: 4)
+            Text(event.age(at: now))
+                .font(.system(size: 10).monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+        .minimumScaleFactor(0.85)
+        .frame(width: columnWidth, alignment: .leading)
     }
 }
 
 private extension GitHubEvent {
     func age(at now: Date) -> String {
         if now.timeIntervalSince(date) < UsageWindow.week { return ageText(since: date, now: now) }
-        return date.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated))
+        return date.formatted(.relative(presentation: .numeric, unitsStyle: .narrow))
     }
 
-    var name: String {
+    var kind: String {
         switch self {
         case .commit: "Commit"
         case .action: "Action"
@@ -154,25 +158,9 @@ private extension GitHubEvent {
     var detail: String {
         switch self {
         case .commit(let push):
-            "\(push.verb) \(push.branch) · \(push.after.prefix(7)) · \(date.formatted())"
+            "\(push.eventName) · \(push.after.prefix(7)) · \(date.formatted())"
         case .action(let run):
             [run.title, run.headBranch, run.state.rawValue, date.formatted()].compactMap { $0 }.joined(separator: " · ")
-        }
-    }
-}
-
-private extension RunState {
-    var symbol: String {
-        switch self {
-        case .success: "checkmark.circle"
-        case .failure, .timedOut: "xmark.circle.fill"
-        case .running: "play.circle.fill"
-        case .waiting, .queued: "clock"
-        case .actionRequired: "exclamationmark.circle.fill"
-        case .cancelled: "slash.circle"
-        case .skipped: "forward.end.circle"
-        case .neutral: "minus.circle"
-        case .unknown: "questionmark.circle"
         }
     }
 }

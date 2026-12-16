@@ -70,12 +70,12 @@ struct GitHubPush: Decodable, Sendable {
         return ref.hasPrefix(prefix) ? String(ref.dropFirst(prefix.count)) : ref
     }
 
-    var verb: String {
+    var eventName: String {
         switch activityType {
-        case "branch_creation": "Created"
-        case "pr_merge", "merge_queue_merge": "Merged"
-        case "force_push": "Force pushed"
-        default: "Pushed"
+        case "branch_creation": "Create \(branch)"
+        case "pr_merge", "merge_queue_merge": "Merge into \(branch)"
+        case "force_push": "Force push to \(branch)"
+        default: "Push to \(branch)"
         }
     }
 }
@@ -163,6 +163,13 @@ struct GitHubRun: Decodable, Identifiable, Sendable {
 enum GitHubEvent: Sendable {
     case commit(GitHubPush)
     case action(GitHubRun)
+
+    var name: String {
+        switch self {
+        case .commit(let push): push.eventName
+        case .action(let run): run.title
+        }
+    }
 
     var date: Date {
         switch self {
