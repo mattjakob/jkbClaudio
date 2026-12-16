@@ -48,31 +48,26 @@ enum TokenLineParser {
         let timestamp: String?
         let requestId: String?
         let message: Message?
+    }
 
-        struct Message: Decodable {
-            let id: String?
-            let model: String?
-            let usage: Usage?
-        }
+    private struct Message: Decodable {
+        let id: String?
+        let model: String?
+        let usage: Usage?
+    }
 
-        struct Usage: Decodable {
-            let inputTokens: Int?
-            let outputTokens: Int?
-            let cacheCreationInputTokens: Int?
-            let cacheReadInputTokens: Int?
-
-            enum CodingKeys: String, CodingKey {
-                case inputTokens = "input_tokens"
-                case outputTokens = "output_tokens"
-                case cacheCreationInputTokens = "cache_creation_input_tokens"
-                case cacheReadInputTokens = "cache_read_input_tokens"
-            }
-        }
+    private struct Usage: Decodable {
+        let inputTokens: Int?
+        let outputTokens: Int?
+        let cacheCreationInputTokens: Int?
+        let cacheReadInputTokens: Int?
     }
 
     static func parse(_ line: Data, calendar: Calendar) -> ParsedTokenUsage? {
-        guard quickFilter(line),
-              let decoded = try? JSONDecoder().decode(Line.self, from: line),
+        guard quickFilter(line) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard let decoded = try? decoder.decode(Line.self, from: line),
               decoded.type == "assistant",
               let message = decoded.message,
               let model = message.model,
@@ -110,8 +105,8 @@ enum TokenLineParser {
     }
 
     static func day(from date: Date, calendar: Calendar) -> String {
-        let c = calendar.dateComponents([.year, .month, .day], from: date)
-        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
     }
 }
 
@@ -125,19 +120,20 @@ func percentageShares(_ values: [Int]) -> [Int] {
     var shares = exact.map { Int($0) }
     var remainder = 100 - shares.reduce(0, +)
 
-    let byRemainder = exact.enumerated()
-        .sorted { ($0.element - $0.element.rounded(.down)) > ($1.element - $1.element.rounded(.down)) }
-    for (index, _) in byRemainder where remainder > 0 {
+    let byRemainder = exact.indices.sorted {
+        (exact[$0] - exact[$0].rounded(.down)) > (exact[$1] - exact[$1].rounded(.down))
+    }
+    for index in byRemainder where remainder > 0 {
         shares[index] += 1
         remainder -= 1
     }
     return shares
 }
 
-func compactTokens(_ n: Int) -> String {
-    switch n {
-    case ..<1000: return "\(n)"
-    case ..<1_000_000: return String(format: "%.1fK", Double(n) / 1000)
-    default: return String(format: "%.1fM", Double(n) / 1_000_000)
+func compactTokens(_ count: Int) -> String {
+    switch count {
+    case ..<1000: return "\(count)"
+    case ..<1_000_000: return String(format: "%.1fK", Double(count) / 1000)
+    default: return String(format: "%.1fM", Double(count) / 1_000_000)
     }
 }

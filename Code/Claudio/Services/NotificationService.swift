@@ -1,74 +1,59 @@
 import Foundation
 import UserNotifications
-import AppKit
 
 @MainActor
+@Observable
 final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationService()
-    private nonisolated static let accessibilityCategoryId = "ACCESSIBILITY"
+    private(set) var enabled = UserDefaults.standard.bool(forKey: "usageAlerts")
+    private(set) var denied = false
+    private(set) var requesting = false
+    private(set) var errorMessage: String?
 
-    private override init() {
-        super.init()
+    func setup() async {
+        UNUserNotificationCenter.current().delegate = self
+        await checkPermission()
     }
 
-    func setup() {
+    func checkPermission() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        denied = settings.authorizationStatus == .denied
+        if denied || settings.authorizationStatus == .notDetermined { save(false) }
+    }
+
+    func setEnabled(_ value: Bool) async {
+        guard !requesting else { return }
+        errorMessage = nil
+        guard value else {
+            save(false)
+            return
+        }
+        requesting = true
+        defer { requesting = false }
         let center = UNUserNotificationCenter.current()
-        center.delegate = self
-        center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
-
-        let category = UNNotificationCategory(
-            identifier: Self.accessibilityCategoryId,
-            actions: [],
-            intentIdentifiers: []
-        )
-        center.setNotificationCategories([category])
-    }
-
-    func sendUsageMilestone(label: String, percentage: Int) {
-        let content = UNMutableNotificationContent()
-        content.title = "Claudio"
-        content.body = "\(label) usage reached \(percentage)%"
-        content.sound = .default
-
-        let request = UNNotificationRequest(
-            identifier: "usage-\(label)-\(percentage)",
-            content: content,
-            trigger: nil
-        )
-        UNUserNotificationCenter.current().add(request)
-    }
-
-    func sendAccessibilityRequired() {
-        let content = UNMutableNotificationContent()
-        content.title = "Accessibility Permission Required"
-        content.body = "Claudio needs accessibility access for Telegram bridge. Tap to open settings."
-        content.sound = .default
-        content.categoryIdentifier = Self.accessibilityCategoryId
-
-        let request = UNNotificationRequest(
-            identifier: "accessibility",
-            content: content,
-            trigger: nil
-        )
-        UNUserNotificationCenter.current().add(request)
-    }
-
-    static func openAccessibilitySettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            NSWorkspace.shared.open(url)
+        do {
+            let granted = try await center.requestAuthorization(options: [.alert, .sound])
+            save(granted)
+            denied = !granted
+        } catch {
+            errorMessage = "Couldn’t request notification permission. Check System Settings."
         }
     }
 
-    // MARK: - UNUserNotificationCenterDelegate
+    private func save(_ value: Bool) {
+        enabled = value
+        UserDefaults.standard.set(value, forKey: "usageAlerts")
+    }
 
-    nonisolated func userNotificationCenter(
-        _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse
-    ) async {
-        let category = response.notification.request.content.categoryIdentifier
-        if category == Self.accessibilityCategoryId {
-            await MainActor.run { Self.openAccessibilitySettings() }
-        }
+    func sendUsageMilestone(provider: Provider, window: UsageWindow, percentage: Int) {
+        guard enabled else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "\(provider.name) · \(window.name)"
+        content.body = "Usage reached \(percentage)%"
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: "\(provider.id)-\(window.id)-\(percentage)",
+                                            content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
     }
 
     nonisolated func userNotificationCenter(

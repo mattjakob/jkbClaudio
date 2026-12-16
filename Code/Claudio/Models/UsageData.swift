@@ -1,133 +1,98 @@
 import Foundation
 
-extension ISO8601DateFormatter {
-    nonisolated(unsafe) static let withFractionalSeconds: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
-    nonisolated(unsafe) static let standard = ISO8601DateFormatter()
+enum Provider: String, CaseIterable, Identifiable, Sendable {
+    case claude, codex
+
+    var id: String { rawValue }
+    var name: String { self == .claude ? "Claude" : "Codex" }
+    var vendor: String { self == .claude ? "Anthropic" : "OpenAI" }
+    var symbol: String { self == .claude ? "sun.max.fill" : "chevron.left.forwardslash.chevron.right" }
 }
 
-struct UsageWindow: Codable, Sendable {
-    let utilization: Double
-    let resetsAt: String?
+struct UsageWindow: Codable, Identifiable, Equatable, Sendable {
+    static let fiveHours: TimeInterval = 5 * 3600
+    static let week: TimeInterval = 7 * 86400
 
-    enum CodingKeys: String, CodingKey {
-        case utilization
-        case resetsAt = "resets_at"
-    }
-
-    var resetsAtDate: Date? {
-        guard let resetsAt else { return nil }
-        return ISO8601DateFormatter.withFractionalSeconds.date(from: resetsAt)
-    }
-}
-
-struct ExtraUsage: Codable, Sendable {
-    let isEnabled: Bool
-    let monthlyLimit: Int?
-    let usedCredits: Int?
-    let utilization: Double?
-
-    enum CodingKeys: String, CodingKey {
-        case isEnabled = "is_enabled"
-        case monthlyLimit = "monthly_limit"
-        case usedCredits = "used_credits"
-        case utilization
-    }
-}
-
-struct LimitScopeModel: Codable, Sendable {
-    let id: String?
-    let displayName: String?
-
-    enum CodingKeys: String, CodingKey {
-        case id
-        case displayName = "display_name"
-    }
-}
-
-struct LimitScope: Codable, Sendable {
-    let model: LimitScopeModel?
-}
-
-/// Entry in the newer `limits[]` response shape (superseding flat
-/// `seven_day_*` keys). `is_active` is deliberately ignored — the API
-/// reports false for enforceable scoped limits.
-struct UsageLimit: Codable, Sendable {
-    let kind: String?
-    let group: String?
-    let percent: Double?
-    let resetsAt: String?
-    let scope: LimitScope?
-
-    enum CodingKeys: String, CodingKey {
-        case kind, group, percent, scope
-        case resetsAt = "resets_at"
-    }
-}
-
-struct NamedUsageWindow: Sendable, Equatable {
+    let id: String
     let name: String
     let utilization: Double
     let resetsAt: Date?
-}
+    let duration: TimeInterval?
 
-struct UsageResponse: Codable, Sendable {
-    let fiveHour: UsageWindow?
-    let sevenDay: UsageWindow?
-    let sevenDayOauthApps: UsageWindow?
-    let sevenDayOpus: UsageWindow?
-    let sevenDaySonnet: UsageWindow?
-    let extraUsage: ExtraUsage?
-    let limits: [UsageLimit]?
-
-    enum CodingKeys: String, CodingKey {
-        case fiveHour = "five_hour"
-        case sevenDay = "seven_day"
-        case sevenDayOauthApps = "seven_day_oauth_apps"
-        case sevenDayOpus = "seven_day_opus"
-        case sevenDaySonnet = "seven_day_sonnet"
-        case extraUsage = "extra_usage"
-        case limits
+    init?(id: String, name: String, utilization: Double, reset: Double?, duration: TimeInterval?) {
+        guard (0...100).contains(utilization) else { return nil }
+        self.id = id
+        self.name = name
+        self.utilization = utilization
+        self.resetsAt = reset.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
+        self.duration = duration.flatMap { $0 > 0 ? $0 : nil }
     }
 
-    /// Model-scoped windows from `limits[]` that carry displayable data —
-    /// e.g. promo windows for a specific model family.
-    func scopedWindows() -> [NamedUsageWindow] {
-        (limits ?? []).compactMap { limit in
-            guard let percent = limit.percent,
-                  let name = limit.scope?.model?.displayName ?? limit.scope?.model?.id else {
-                return nil
-            }
-            let resets = limit.resetsAt.flatMap {
-                ISO8601DateFormatter.withFractionalSeconds.date(from: $0)
-                    ?? ISO8601DateFormatter.standard.date(from: $0)
-            }
-            return NamedUsageWindow(name: name, utilization: percent, resetsAt: resets)
+    func isCurrent(at date: Date) -> Bool {
+        guard let resetsAt else { return true }
+        return resetsAt > date
+    }
+
+    var percent: String {
+        (utilization / 100).formatted(.percent.precision(.fractionLength(0...1)))
+    }
+
+    func milestone(since previous: UsageWindow) -> Int? {
+        guard id == previous.id, duration == previous.duration, resetsAt == previous.resetsAt else { return nil }
+        let levels = duration == Self.week ? Array(stride(from: 10, through: 100, by: 10)) : [80, 90]
+        return levels.last { previous.utilization < Double($0) && utilization >= Double($0) }
+    }
+}
+
+struct UsageSnapshot: Sendable {
+    let timestamp: Date
+    let windows: [UsageWindow]
+    var details: [String] = []
+    var accountScope: String?
+    var tokens: AccountTokens?
+    var sessions: [SessionEntry] = []
+    var activityError: String?
+}
+
+struct AccountTokens: Sendable {
+    let today: Int?
+    let lifetime: Int?
+    let peakDay: Int?
+}
+
+enum UsageError: LocalizedError, Equatable {
+    case waiting
+    case malformed
+    case missingCLI
+    case launchFailed
+    case signedOut
+    case unavailable
+    case timeout
+    case rateLimited
+    case service
+    case backoff(Date)
+
+    var errorDescription: String? {
+        switch self {
+        case .waiting: "Waiting for Claude Code. Start a terminal session and send a message to update limits."
+        case .malformed: "Couldn’t read usage data. Check for updates to the provider’s app."
+        case .missingCLI: "Install Codex CLI or the ChatGPT desktop app, then refresh."
+        case .launchFailed: "Couldn’t start Codex. Check the CLI installation and permissions."
+        case .signedOut: "Sign in with ChatGPT using codex login, then refresh."
+        case .unavailable: "This account hasn’t reported any plan limits."
+        case .timeout: "Codex took too long to respond. Try refreshing."
+        case .rateLimited: "Codex is rate limited. Claudio will retry automatically."
+        case .service: "Codex couldn’t fetch usage. Check your connection and sign-in."
+        case .backoff(let date): "Next retry at \(date.formatted(date: .omitted, time: .shortened))."
         }
     }
 }
 
-struct OAuthCredentials: Codable, Sendable {
-    struct ClaudeAiOauth: Codable, Sendable {
-        let accessToken: String
-        let refreshToken: String
-        /// Token expiration in milliseconds since Unix epoch. Optional because
-        /// older `.credentials.json` versions and some keychain rewrites may
-        /// omit it.
-        let expiresAt: Double?
-        let subscriptionType: String?
-        let scopes: [String]?
-    }
-    let claudeAiOauth: ClaudeAiOauth
-
-    /// True if the access token is expired or within `buffer` of expiry.
-    /// Returns true when no expiry is recorded (fail safe → refresh).
-    func needsRefresh(buffer: TimeInterval = 5 * 60) -> Bool {
-        guard let expiresAt = claudeAiOauth.expiresAt else { return true }
-        let nowMs = Date().timeIntervalSince1970 * 1000
-        return nowMs + buffer * 1000 >= expiresAt
-    }
+extension ISO8601DateFormatter {
+    nonisolated(unsafe) static let withFractionalSeconds: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+    nonisolated(unsafe) static let standard = ISO8601DateFormatter()
 }

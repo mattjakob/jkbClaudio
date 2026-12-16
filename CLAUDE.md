@@ -1,48 +1,24 @@
-# CLAUDE.md
+# Claudio
 
-macOS menu bar app showing Anthropic 5-hour and weekly token utilization, with a Telegram bridge to Claude Code sessions.
-
-## Tech Stack
-| Layer | Technology |
-|-------|------------|
-| Language | Swift 6.2, async/await, actors, `@Observable` |
-| Framework | SwiftUI (`MenuBarExtra`), AppKit |
-| Platform | macOS 26+ |
-| Build | Swift Package Manager (`Code/Package.swift`) |
-| Auth | OAuth 2.0 via Keychain (Claude Code tokens) |
-| Bridge | Local hook server (HTTP :19876) + Telegram Bot API |
+Native macOS 26+ menu bar usage monitor for Claude Code and Codex. Swift 6.2, Swift Package Manager, SwiftUI, Charts and AppKit.
 
 ## Architecture
-`AppViewModel` (`@Observable`, `@MainActor`) owns all state and coordinates services. `UsageService` polls the Anthropic usage API.
 
-- **Adaptive refresh**: `RefreshPolicy` picks the poll interval — 120 s while Claude Code sessions are active (or popover opened <5 min ago), 900 s idle, 1800 s under low-power/thermal pressure. `RefreshGates` persists backoff state in UserDefaults so rate-limit/auth/transient failures don't retry-storm across relaunches.
-- **Token tracking**: `TokenScanner` (actor) incrementally aggregates token usage from Claude Code transcript JSONL files — rescans only files whose size/mtime changed, parses just the appended tail, and persists offsets/dedup state to a cache file; files older than 2 days are skipped. `UsageHistoryService` persists readings to `~/.claude/widget-usage-history.json` (7-day window).
-- **Telegram bridge**: `BridgeCoordinator` (`@MainActor`) wires it together: `HookServer` receives Claude Code hook events and holds permission requests open (`CheckedContinuation`) until a UI/Telegram action or 110 s timeout; `SessionWatcher` tails session transcript files via DispatchSource and emits new JSONL lines; `SDKSessionCoordinator` spawns and tracks headless sessions, each a `ClaudeProcess` wrapping a `claude -p` subprocess streaming JSON over stdio. `StdinInjector` answers prompts in an existing terminal session by resolving PID → TTY, then trying tmux send-keys → iTerm2 → Terminal.app.
-
-## Project Structure
-```
-Code/
-├── Package.swift
-├── build.sh              # Debug build + ad-hoc sign
-├── build-release.sh      # Release build, sign, DMG, notarize, GitHub release
-├── Tests/ClaudioTests/   # swift test target
-└── Claudio/
-    ├── ClaudioApp.swift  # Entry point — MenuBarExtra scene
-    ├── ViewModel/        # AppViewModel (single ViewModel)
-    ├── Models/           # UsageData, Session, SDKMessage, etc.
-    ├── Services/         # UsageService, SessionService, BridgeCoordinator, HookServer,
-    │                     #   TokenScanner, SessionWatcher, SDKSessionCoordinator,
-    │                     #   ClaudeProcess, StdinInjector, RefreshPolicy/Gates,
-    │                     #   KeychainService, TelegramService, etc.
-    └── Views/            # PopoverView, MenuBarLabel, SessionCard, UsageCard, etc.
-```
+- `ClaudioApp.swift` starts the menu bar app. Invoking the executable with `--claude-status` handles a bounded status-line payload on stdin and exits without starting the UI.
+- `AppViewModel` owns one main-actor `ProviderMonitor` per provider. Each has its own refresh task, selection, settings, errors and seven-day `UsageHistoryService`. `RefreshPolicy` adapts to activity and power constraints.
+- `ClaudeSettings` edits the user status line only on connect or disconnect. Preserve existing commands, symlinks and unrelated JSON. `ClaudeStatus` captures only rate limits. `ClaudeStatusObserver` watches the private snapshot directory.
+- `CodexClient` launches the chosen CLI over stdio, performs the initialization handshake and requests account limits. Optional activity uses account usage and a current-account thread list. Keep requests read-only and bound time, input size and child lifetime. `RefreshGates` persists Codex cooldowns.
+- Optional Claude activity comes from `TokenScanner` and `SessionService`. Restrict process statistics to registered PIDs. Avoid persisting prompts, credentials, raw status-line input and thread previews.
+- `NotificationService` requests permission only from the alerts switch. The app has no network listener or terminal automation permissions.
 
 ## Commands
+
+Run from `Code/`.
+
 | Command | Purpose |
 |---------|---------|
-| `./build.sh` | Debug build + ad-hoc sign, outputs `.app` bundle |
-| `swift build` | Compile only |
-| `swift test` | Run tests |
-| `./build-release.sh [x.y.z]` | Release build, notarize, publish GitHub release |
-
-Run all of these from `Code/`.
+| `swift build` | Compile |
+| `swift test` | Run Swift Testing suites |
+| `swiftlint lint --strict Claudio Tests` | Lint app and tests |
+| `./build.sh` | Bundle a hardened, ad-hoc signed debug app in SwiftPM’s output directory |
+| `./build-release.sh [x.y.z]` | Sign, notarize and publish a GitHub release |

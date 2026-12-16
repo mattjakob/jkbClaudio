@@ -13,7 +13,7 @@ PATCH=$(echo "$LATEST_TAG" | sed 's/^v//' | cut -d. -f3)
 PATCH=$((PATCH + 1))
 VERSION="${1:-$MAJOR.$MINOR.$PATCH}"
 
-BUILD_DIR=".build/arm64-apple-macosx/release"
+BUILD_DIR="$(swift build -c release --show-bin-path)"
 APP_DIR="$BUILD_DIR/$APP_NAME.app"
 DMG_NAME="${APP_NAME}.dmg"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -29,7 +29,7 @@ mkdir -p "$APP_DIR/Contents/Resources"
 
 cp "$BUILD_DIR/Claudio" "$APP_DIR/Contents/MacOS/Claudio"
 cp Claudio/Info.plist "$APP_DIR/Contents/Info.plist"
-cp "$BUILD_DIR/Claudio_Claudio.bundle/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
+cp Claudio/Resources/AppIcon.icns "$APP_DIR/Contents/Resources/AppIcon.icns"
 # Include SPM resource bundle
 cp -R "$BUILD_DIR/Claudio_Claudio.bundle" "$APP_DIR/Contents/Resources/"
 
@@ -41,7 +41,6 @@ BUNDLE_VERSION=$(echo "$VERSION" | tr -d '.')
 echo "==> Signing with Developer ID + hardened runtime..."
 codesign --force --options runtime \
     --sign "$SIGNING_IDENTITY" \
-    --entitlements Claudio/Claudio.entitlements \
     "$APP_DIR"
 
 echo "==> Verifying signature..."

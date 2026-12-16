@@ -6,9 +6,7 @@ struct TokenStatsCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Tokens Today")
-                .font(.caption)
-                .fontWeight(.semibold)
-                .foregroundStyle(.secondary)
+                .readoutLabel()
 
             ForEach(modelShares, id: \.0) { model, percent in
                 HStack {
@@ -18,13 +16,11 @@ struct TokenStatsCard: View {
                         .lineLimit(1)
                     Spacer()
                     Text("\(percent)%")
-                        .font(.caption2.monospacedDigit())
+                        .font(.readout)
                 }
             }
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12))
+        .dashboardPanel()
     }
 
     /// Models sorted by usage, each with its share of today's total tokens.
@@ -39,5 +35,34 @@ struct TokenStatsCard: View {
         model
             .replacingOccurrences(of: "claude-", with: "")
             .replacingOccurrences(of: #"-\d{8}$"#, with: "", options: .regularExpression)
+    }
+}
+
+struct AccountTokensCard: View {
+    let tokens: AccountTokens
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Account Tokens")
+                .readoutLabel()
+
+            metric("Today", tokens.today)
+            metric("Peak day", tokens.peakDay)
+            metric("Lifetime", tokens.lifetime)
+        }
+        .dashboardPanel()
+    }
+
+    @ViewBuilder private func metric(_ name: String, _ count: Int?) -> some View {
+        if let count {
+            HStack {
+                Text(name)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(compactTokens(count))
+                    .font(.readout)
+            }
+        }
     }
 }

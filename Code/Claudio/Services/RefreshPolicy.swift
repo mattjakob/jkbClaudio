@@ -1,6 +1,6 @@
 import Foundation
 
-/// Pure policy for the usage poll interval. Fast while Claude Code is in
+/// Pure policy for the usage poll interval. Fast while a provider is in
 /// active use, slow when idle, slowest under power/thermal pressure.
 enum RefreshPolicy {
     static let fast: TimeInterval = 120
